@@ -1,6 +1,7 @@
 const { startSafeSession } = require("../Utilis/transactionRunner");
 const crypto = require("crypto");
 const { LoanRepository } = require("../Repositories/LoanRepository");
+const { DraftRepository } = require("../Repositories/DraftRepository");
 const { InterestCalculationService } = require("./InterestCalculationService");
 const { FinancialLedgerService } = require("./FinancialLedgerService");
 const { SavingsService } = require("./SavingsService");
@@ -131,6 +132,22 @@ const getEligibility = async (userId, loanType = "cooperative") => {
 
 const getActiveLoan = async (userId) => {
   return await LoanRepository.findActiveForUser(userId);
+};
+
+/**
+ * Clear the member's saved loan-application draft once an application is no
+ * longer live (withdrawn or fully repaid). The draft pins the UI to the
+ * "submitted" screen, so leaving it behind makes an eligible member appear to
+ * still have a pending application. Best-effort: draft cleanup must never
+ * fail a repayment or withdrawal.
+ */
+const clearLoanApplicationDraft = async (userId, session = null) => {
+  if (!userId) return;
+  try {
+    await DraftRepository.deleteDraft(userId, session);
+  } catch (error) {
+    console.error("[LOAN DRAFT CLEANUP] failed:", error?.message);
+  }
 };
 
 const getById = async (loanId, userId, role) => {
@@ -428,6 +445,10 @@ const cancelApplication = async ({ userId, loanId, reason }) => {
       withdrawnSnapshot = { _id: loan._id, loanNumber: loan.loanNumber, principalAmount: loan.principalAmount, previousStatus, status: "withdrawn", withdrawnAt: now, reason: loan.withdrawalReason };
     });
   } finally { await session.endSession(); }
+
+  // The application is no longer live — clear the saved draft so the member
+  // is not pinned to the old "submitted" screen and can apply again.
+  await clearLoanApplicationDraft(userId);
 
   if (alreadyWithdrawn) return { _id: withdrawnSnapshot._id, loanNumber: withdrawnSnapshot.loanNumber, status: "withdrawn", withdrawnAt: withdrawnSnapshot.withdrawnAt, idempotent: true, message: "Your loan application has been withdrawn successfully. You can start a new application whenever you are ready and eligible." };
 
@@ -897,6 +918,9 @@ const processLoanRepayment = async ({
       if (loan.remainingBalance <= 0) {
         loan.status = "completed";
         loan.completedAt = new Date();
+        // Full repayment closes the application — clear the saved draft so
+        // the member is no longer pinned to the "submitted" screen.
+        await clearLoanApplicationDraft(loan.userId, session);
         if (Array.isArray(loan.guarantors)) {
           loan.guarantors.forEach((g) => {
             if (!g.isReplaced) {

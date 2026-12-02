@@ -12,6 +12,19 @@ const SAVINGS_LEDGER_SCOPE = {
   category: { $ne: "minutes_payment" },
 };
 
+// Statuses for which a loan is still "live" — i.e. GET /loans/active returns
+// it and the member legitimately stays on the submitted/progress screen.
+// completed / repaid / withdrawn / rejected / cancelled are NOT in this list.
+const LIVE_LOAN_STATUSES = [
+  "waiting_guarantor",
+  "pending_review",
+  "active",
+  "warning_30_days",
+  "defaulted_60_days",
+  "restricted_90_days",
+  "recovery_120_days",
+];
+
 const LoanRepository = {
   findById: (loanId, session = null) => {
     const query = Loan.findById(loanId);
@@ -28,18 +41,22 @@ const LoanRepository = {
   findActiveForUser: (userId, session = null) => {
     const query = Loan.findOne({
       userId,
-      status: {
-        $in: [
-          "waiting_guarantor",
-          "pending_review",
-          "active",
-          "warning_30_days",
-          "defaulted_60_days",
-          "restricted_90_days",
-          "recovery_120_days",
-        ],
-      },
+      status: { $in: LIVE_LOAN_STATUSES },
     }).sort({ createdAt: -1 });
+    if (session) query.session(session);
+    return query;
+  },
+
+  // Used by draft reconciliation: confirm a saved draft's loanId still points
+  // at a live application. If it no longer does, the draft is stale and must
+  // be cleared so the member is not pinned to an old "submitted" screen.
+  findLiveLoanByIdForUser: (loanId, userId, session = null) => {
+    if (!loanId) return null;
+    const query = Loan.findOne({
+      _id: loanId,
+      userId,
+      status: { $in: LIVE_LOAN_STATUSES },
+    });
     if (session) query.session(session);
     return query;
   },

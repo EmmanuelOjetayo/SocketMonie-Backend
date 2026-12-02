@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const { startSafeSession } = require("../Utilis/transactionRunner");
 const { RecoveryRepository } = require("../Repositories/RecoveryRepository");
+const { DraftRepository } = require("../Repositories/DraftRepository");
 const { FinancialLedgerService } = require("./FinancialLedgerService");
 const AppError = require("../Utilis/AppError");
 
@@ -57,6 +58,12 @@ const completePayment = async ({ reference, providerReference = null, callerUser
       if (loan.remainingBalance === 0) {
         loan.status = "completed";
         loan.completedAt = payment.paidAt;
+        // Fully recovered — the member's saved application draft is stale.
+        try {
+          await DraftRepository.deleteDraft(loan.userId, session);
+        } catch (error) {
+          console.error("[LOAN DRAFT CLEANUP] failed:", error?.message);
+        }
       }
       await RecoveryRepository.savePayment(payment, session);
       await RecoveryRepository.saveObligation(obligation, session);

@@ -15,8 +15,10 @@ const upsertDraft = async (userId, kind, data) => {
     ).lean();
 };
 
-const deleteDraft = async (userId) => {
-    return await UserDraft.deleteOne({ userId });
+const deleteDraft = async (userId, session = null) => {
+    const query = UserDraft.deleteOne({ userId });
+    if (session) query.session(session);
+    return await query;
 };
 
 module.exports = {
