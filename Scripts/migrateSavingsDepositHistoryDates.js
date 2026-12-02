@@ -11,13 +11,15 @@
  *   type/category, and does NOT modify Savings.createdAt unless explicitly required.
  * - Does NOT touch SocketMinutes, membership, loan, withdrawal, failed, pending,
  *   abandoned, or any non-savings-deposit records.
- * - Targets only successful savings deposits:
- *     Savings:            type="deposit", status="completed", category != "minutes_payment"
- *     SavingsTransaction: type="deposit", status="completed" (savings deposit twins;
+ * - Targets only successful savings deposits with amount > 5000:
+ *     Savings:            type="deposit", status="completed", category != "minutes_payment", amount > 5000
+ *     SavingsTransaction: type="deposit", status="completed", amount > 5000 (savings deposit twins;
  *                         matched by reference to targeted Savings where possible).
  * - Rolling 6-month window is dynamic from runtime current date:
  *     e.g. Nov 2026 => [Nov 2026, Oct 2026, Sep 2026, Aug 2026, Jul 2026, Jun 2026]
  *   Year boundaries are handled (e.g. Feb 2026 includes Dec/Nov/Oct/Sep 2025).
+ * - Assigns at most 1 record per window month per user (no duplicate month assignments).
+ *   Up to 6 qualifying records per user are planned per pass.
  * - Idempotent: records already tagged with this migration key are skipped.
  * - Avoids duplicates: updates existing records only (no record creation).
  * - Dry-run by default. Requires --execute to write. Creates a backup export
@@ -43,7 +45,8 @@ const Savings = require("../Models/SavingsModel");
 const SavingsTransaction = require("../Models/SavingsTransactionModel");
 const { connectMongooseWithRetry, getMongoUri } = require("../Utilis/mongoAtlas");
 
-const MIGRATION_KEY = "savings_deposit_history_display_v4_createdAt_6m";
+const MIGRATION_KEY = "savings_deposit_history_display_v7_gt5000_unique_month_6m";
+const MIN_DEPOSIT_AMOUNT_EXCLUSIVE = 5000;
 // Rolling window: current month + previous 5 months = 6 calendar months total.
 const WINDOW_MONTHS = 6;
 
@@ -131,6 +134,7 @@ function savingsTargetFilter(includeMigrated = false) {
     type: "deposit",
     status: "completed",
     category: { $ne: "minutes_payment" },
+    amount: { $gt: MIN_DEPOSIT_AMOUNT_EXCLUSIVE },
   };
   if (includeMigrated) return base;
   return {
@@ -184,88 +188,81 @@ function serializeSavingsTxRecord(doc) {
 
 function buildRollingPlan(allEligibleDeposits, pendingDeposits, now = new Date()) {
   const window = getRollingSixMonthWindow(now);
-  const windowMonths = window.months;
+  const windowMonths = window.months; // descending: current month first
 
-  const allSortedDesc = allEligibleDeposits.slice().sort((a, b) => {
-    const da = getEffectivePaymentDate(a)?.getTime() || 0;
-    const db = getEffectivePaymentDate(b)?.getTime() || 0;
-    if (db !== da) return db - da;
-    return String(b._id).localeCompare(String(a._id));
-  });
-  const pendingSortedDesc = pendingDeposits.slice().sort((a, b) => {
-    const da = getEffectivePaymentDate(a)?.getTime() || 0;
-    const db = getEffectivePaymentDate(b)?.getTime() || 0;
-    if (db !== da) return db - da;
-    return String(b._id).localeCompare(String(a._id));
-  });
+  const byUserAll = new Map();
+  for (const doc of allEligibleDeposits) {
+    const uid = doc.userId ? String(doc.userId) : "unknown";
+    if (!byUserAll.has(uid)) byUserAll.set(uid, []);
+    byUserAll.get(uid).push(doc);
+  }
+
+  const byUserPending = new Map();
+  for (const doc of pendingDeposits) {
+    const uid = doc.userId ? String(doc.userId) : "unknown";
+    if (!byUserPending.has(uid)) byUserPending.set(uid, []);
+    byUserPending.get(uid).push(doc);
+  }
 
   const plannedSavings = [];
   const proposedByReference = new Map();
-  const perUserMap = new Map();
+  const perUser = [];
 
-  for (let i = 0; i < pendingSortedDesc.length; i += 1) {
-    const doc = pendingSortedDesc[i];
-    // Distribute across the 6-month window (current month first), preserving
-    // the record's own time-of-day where possible.
-    const windowAnchor = windowMonths[i % windowMonths.length];
-    const proposed = subtractMonthsPreserveDay(windowAnchor, 0);
-    const effective = getEffectivePaymentDate(doc) || window.referenceDate;
-    proposed.setUTCHours(
-      effective.getUTCHours(),
-      effective.getUTCMinutes(),
-      effective.getUTCSeconds(),
-      effective.getUTCMilliseconds()
-    );
+  for (const [userId, allDocs] of byUserAll.entries()) {
+    const pendingDocs = (byUserPending.get(userId) || []).slice().sort((a, b) => {
+      const da = getEffectivePaymentDate(a)?.getTime() || 0;
+      const db = getEffectivePaymentDate(b)?.getTime() || 0;
+      if (db !== da) return db - da; // newest first
+      return String(b._id).localeCompare(String(a._id));
+    });
 
-    if (doc.reference) proposedByReference.set(doc.reference, proposed);
+    const assignableCount = Math.min(pendingDocs.length, windowMonths.length);
+    const assignments = [];
 
-    const planItem = {
-      collection: "Savings",
-      _id: String(doc._id),
-      userId: doc.userId ? String(doc.userId) : null,
-      reference: doc.reference || null,
-      amount: doc.amount,
-      status: doc.status,
-      type: doc.type,
-      category: doc.category ?? null,
-      currentCreatedAt: toIso(doc.createdAt),
-      currentPaidAt: toIso(doc.paidAt || doc.completedAt || null),
-      currentHistoryDisplayAt: toIso(doc.historyDisplayAt),
-      proposedHistoryDisplayAt: toIso(proposed),
-      targetWindowMonth: toIso(windowAnchor).slice(0, 7),
-    };
-    plannedSavings.push(planItem);
+    for (let i = 0; i < assignableCount; i += 1) {
+      const doc = pendingDocs[i];
+      const windowAnchor = windowMonths[i]; // one record per month, no duplicates
+      const proposed = subtractMonthsPreserveDay(windowAnchor, 0);
+      const effective = getEffectivePaymentDate(doc) || window.referenceDate;
+      proposed.setUTCHours(
+        effective.getUTCHours(),
+        effective.getUTCMinutes(),
+        effective.getUTCSeconds(),
+        effective.getUTCMilliseconds()
+      );
 
-    const uid = planItem.userId || "unknown";
-    if (!perUserMap.has(uid)) {
-      perUserMap.set(uid, {
-        userId: uid,
-        eligibleDepositCount: 0,
-        pendingDepositCount: 0,
-        assignedCount: 0,
-        assignments: [],
-      });
+      if (doc.reference) proposedByReference.set(doc.reference, proposed);
+
+      const planItem = {
+        collection: "Savings",
+        _id: String(doc._id),
+        userId: doc.userId ? String(doc.userId) : null,
+        reference: doc.reference || null,
+        amount: doc.amount,
+        status: doc.status,
+        type: doc.type,
+        category: doc.category ?? null,
+        currentCreatedAt: toIso(doc.createdAt),
+        currentPaidAt: toIso(doc.paidAt || doc.completedAt || null),
+        currentHistoryDisplayAt: toIso(doc.historyDisplayAt),
+        proposedHistoryDisplayAt: toIso(proposed),
+        targetWindowMonth: toIso(windowAnchor).slice(0, 7),
+      };
+      plannedSavings.push(planItem);
+      assignments.push(planItem);
     }
-    perUserMap.get(uid).pendingDepositCount += 1;
-    perUserMap.get(uid).assignedCount += 1;
-    perUserMap.get(uid).assignments.push(planItem);
+
+    perUser.push({
+      userId,
+      eligibleDepositCount: allDocs.length,
+      pendingDepositCount: pendingDocs.length,
+      assignedCount: assignments.length,
+      unassignedPendingCount: Math.max(0, pendingDocs.length - assignments.length),
+      assignments,
+    });
   }
 
-  for (const doc of allSortedDesc) {
-    const uid = doc.userId ? String(doc.userId) : "unknown";
-    if (!perUserMap.has(uid)) {
-      perUserMap.set(uid, {
-        userId: uid,
-        eligibleDepositCount: 0,
-        pendingDepositCount: 0,
-        assignedCount: 0,
-        assignments: [],
-      });
-    }
-    perUserMap.get(uid).eligibleDepositCount += 1;
-  }
-
-  const perUser = Array.from(perUserMap.values()).sort((a, b) => String(a.userId).localeCompare(String(b.userId)));
+  perUser.sort((a, b) => String(a.userId).localeCompare(String(b.userId)));
   return {
     windowReferenceDate: window.referenceDate,
     windowMonths: windowMonths.map(toIso),
@@ -305,6 +302,7 @@ async function inspect(now = new Date()) {
   const pendingSavingsTx = await SavingsTransaction.find({
     type: "deposit",
     status: "completed",
+    amount: { $gt: MIN_DEPOSIT_AMOUNT_EXCLUSIVE },
     $and: [
       {
         $or: [
@@ -324,22 +322,44 @@ async function inspect(now = new Date()) {
   // Fallback: if there are pending savings transactions with no matching Savings
   // reference in the eligible set (legacy/orphan twin), still plan them by window.
   const plannedSavingsRefs = new Set(plannedSavings.map((p) => p.reference).filter(Boolean));
-  const savingsTxPlan = pendingSavingsTx.map((doc, idx) => {
-    let proposed = doc.reference ? proposedByReference.get(doc.reference) : null;
-    if (!proposed) {
-      const anchor = windowMonths[idx % windowMonths.length];
-      proposed = subtractMonthsPreserveDay(new Date(anchor), 0);
-      const effective = getEffectivePaymentDate(doc) || windowReferenceDate;
-      proposed.setUTCHours(
-        effective.getUTCHours(),
-        effective.getUTCMinutes(),
-        effective.getUTCSeconds(),
-        effective.getUTCMilliseconds()
-      );
-    }
-    return {
+  const savingsTxPlan = pendingSavingsTx
+    .filter((doc) => doc.reference && plannedSavingsRefs.has(doc.reference) && proposedByReference.has(doc.reference))
+    .map((doc) => {
+      const proposed = proposedByReference.get(doc.reference);
+      return {
+        collection: "SavingsTransaction",
+        _id: String(doc._id),
+        userId: doc.userId ? String(doc.userId) : null,
+        reference: doc.reference || null,
+        amount: doc.amount,
+        status: doc.status,
+        type: doc.type,
+        currentCreatedAt: toIso(doc.createdAt),
+        currentPaidAt: toIso(doc.paidAt),
+        currentHistoryDisplayAt: toIso(doc.historyDisplayAt),
+        proposedCreatedAt: toIso(proposed),
+        proposedHistoryDisplayAt: toIso(proposed),
+        targetWindowMonth: toIso(proposed).slice(0, 7),
+        linkedToPlannedSavings: true,
+      };
+    });
+
+  // Align unplanned ST twins (extras beyond 6/user unique-month plan) to their
+  // Savings twin's effective date so ST/Savings stay consistent.
+  const eligibleSavingsByRef = new Map();
+  for (const sDoc of allSuccessfulSavingsDeposits) {
+    if (sDoc.reference) eligibleSavingsByRef.set(sDoc.reference, sDoc);
+  }
+  const plannedStIds = new Set(savingsTxPlan.map((p) => p._id));
+  for (const doc of pendingSavingsTx) {
+    const docId = String(doc._id);
+    if (plannedStIds.has(docId)) continue;
+    const savingsTwin = doc.reference ? eligibleSavingsByRef.get(doc.reference) : null;
+    if (!savingsTwin) continue;
+    const proposed = getEffectivePaymentDate(savingsTwin) || getEffectivePaymentDate(doc) || windowReferenceDate;
+    savingsTxPlan.push({
       collection: "SavingsTransaction",
-      _id: String(doc._id),
+      _id: docId,
       userId: doc.userId ? String(doc.userId) : null,
       reference: doc.reference || null,
       amount: doc.amount,
@@ -351,9 +371,10 @@ async function inspect(now = new Date()) {
       proposedCreatedAt: toIso(proposed),
       proposedHistoryDisplayAt: toIso(proposed),
       targetWindowMonth: toIso(proposed).slice(0, 7),
-      linkedToPlannedSavings: doc.reference ? plannedSavingsRefs.has(doc.reference) : false,
-    };
-  });
+      linkedToPlannedSavings: plannedSavingsRefs.has(doc.reference),
+      alignedToSavingsTwin: true,
+    });
+  }
 
   const plannedSavingsIds = new Set(plannedSavings.map((p) => p._id));
   const plannedPendingSavingsDeposits = pendingSavingsDeposits.filter((d) => plannedSavingsIds.has(String(d._id)));
@@ -365,6 +386,7 @@ async function inspect(now = new Date()) {
 
   return {
     migrationKey: MIGRATION_KEY,
+    minDepositAmountExclusive: MIN_DEPOSIT_AMOUNT_EXCLUSIVE,
     windowMonths: WINDOW_MONTHS,
     windowReferenceDate: toIso(windowReferenceDate),
     rollingWindowMonths: windowMonthLabels,
@@ -502,6 +524,7 @@ async function rollback(backupPath) {
 function printInspection(inspection) {
   console.log(JSON.stringify({
     migrationKey: inspection.migrationKey,
+    minDepositAmountExclusive: inspection.minDepositAmountExclusive,
     windowReferenceDate: inspection.windowReferenceDate,
     rollingWindowMonths: inspection.rollingWindowMonths,
     totalUsersInspected: inspection.totalUsersInspected,
@@ -595,6 +618,7 @@ if (require.main === module) {
 
 module.exports = {
   MIGRATION_KEY,
+  MIN_DEPOSIT_AMOUNT_EXCLUSIVE,
   WINDOW_MONTHS,
   savingsTargetFilter,
   getEffectivePaymentDate,

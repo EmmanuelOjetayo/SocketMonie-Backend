@@ -207,7 +207,7 @@ exports.cancelLoan = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
-      message: "Loan application terminated successfully.",
+      message: "Your loan application has been withdrawn successfully. You can start a new application whenever you are ready and eligible.",
       loan,
     });
   } catch (err) {

@@ -2,11 +2,31 @@ const axios = require("axios");
 
 const FLW_SECRET_KEY = process.env.FLW_SECRET_KEY || process.env.FLWSECK || process.env.Flw_SECRET_KEY;
 const FLW_PUBLIC_KEY = process.env.FLW_PUBLIC_KEY || process.env.FLWPUBK;
-const FLW_BASE_URL = process.env.FLW_BASE_URL || "https://api.flutterwave.com/v3";
+const FLW_BASE_URL = normalizeFlutterwaveBaseUrl(process.env.FLW_BASE_URL || "https://api.flutterwave.com/v3");
 const FLW_SECRET_HASH = process.env.FLW_SECRET_HASH || process.env.FLW_WEBHOOK_SECRET || "";
 // Split-payment subaccount id (RS_...). Server-owned: only ever written into
 // the one-time checkout payload, never logged and never persisted.
 const FLW_SUBACCOUNT_ID = process.env.FLW_SUBACCOUNT_ID || "";
+
+/**
+ * Normalize Flutterwave base URL. Accepts either host or host+/v3, strips
+ * trailing slashes. Flutterwave API v3 is https://api.flutterwave.com/v3.
+ */
+function normalizeFlutterwaveBaseUrl(raw) {
+  let s = String(raw || "https://api.flutterwave.com/v3").trim();
+  if (!s) s = "https://api.flutterwave.com/v3";
+  s = s.replace(/\/+$/, "");
+  if (!/\/v3$/i.test(s)) {
+    // If user accidentally set bare host, add /v3. If they set a custom path, leave it.
+    try {
+      const u = new URL(s);
+      if (u.pathname === "" || u.pathname === "/") s = `${s}/v3`;
+    } catch {
+      if (!s.toLowerCase().endsWith("/v3")) s = `${s}/v3`;
+    }
+  }
+  return s;
+}
 
 /**
  * Validates that the Flutterwave webhook secret hash is configured.
@@ -172,43 +192,84 @@ const maskAccount = (num) => {
   return `${s.slice(0, 4)}****${s.slice(-4)} (len=${s.length})`;
 };
 
+const ACCOUNT_RESOLVE_TIMEOUT_MS = Math.max(1000, Number(process.env.FLW_ACCOUNT_RESOLVE_TIMEOUT_MS) || 30000);
+const ACCOUNT_RESOLVE_MAX_RETRIES = Math.max(0, Math.min(5, Number(process.env.FLW_ACCOUNT_RESOLVE_MAX_RETRIES) || 2));
+const TRANSIENT_FLW_CODES = new Set(["ECONNABORTED", "ETIMEDOUT", "ERR_NETWORK", "EAI_AGAIN", "ECONNRESET", "ENOTFOUND", "EPIPE"]);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isTransientAccountResolveError = (err) => {
+  const status = Number(err?.response?.status || err?.statusCode || 0);
+  if (TRANSIENT_FLW_CODES.has(String(err?.code || "").toUpperCase())) return true;
+  if (/timeout|timed out|network|socket hang up|econnreset/i.test(String(err?.message || ""))) return true;
+  return status === 429 || status >= 500;
+};
+
+/**
+ * POST /v3/accounts/resolve (Flutterwave bank account verification).
+ * Both values MUST be strings — account_number especially, so leading zeros
+ * are never stripped. Uses explicit JSON + auth headers, a longer per-attempt
+ * timeout for this slower endpoint, and bounded retry for transient
+ * timeouts/network/429/5xx. Never retry invalid-account/auth errors.
+ */
 const verifyAccount = async (accountNumber, bankCode) => {
-  // Both values MUST be strings — account_number especially, so leading
-  // zeros are never stripped by a Number() coercion.
   const bankCodeStr = normalizeBankCode(bankCode);
   const acctStr = String(accountNumber ?? "").replace(/\s+/g, "").trim();
-  console.log(
-    `[BANK] DIAG: → FLW /accounts/resolve | base: ${FLW_BASE_URL} | bankCode: ${bankCodeStr} | accountNumber: ${maskAccount(acctStr)} | request: ${JSON.stringify({ account_number: maskAccount(acctStr), account_bank: bankCodeStr })} | keyMode: ${FLW_SECRET_KEY ? (/_TEST/i.test(FLW_SECRET_KEY) ? "test" : "live") : "missing"}`
-  );
-  let response;
-  try {
-    response = await client.post("/accounts/resolve", {
-      account_number: acctStr,
-      account_bank: bankCodeStr,
-    });
-  } catch (flwErr) {
-    const status = flwErr?.response?.status || "network";
-    const flwBody = flwErr?.response?.data
-      ? JSON.stringify(flwErr.response.data).slice(0, 800)
-      : "none";
-    const flwMsg = flwErr?.response?.data?.message || flwErr?.message || String(flwErr).slice(0, 400);
-    const flwStack = String(flwErr?.stack || "").split("\n").slice(0, 3).join(" <- ").slice(0, 500);
-    console.log(
-      `[BANK] DIAG: ✗ FLW /accounts/resolve FAILED | bankCode: ${bankCodeStr} | accountNumber: ${maskAccount(acctStr)} | http: ${status} | msg: ${flwMsg} | body: ${flwBody} | stack: ${flwStack}`
-    );
-    throw flwErr;
+  if (!acctStr || !bankCodeStr) {
+    const err = new Error("Account number and bank code are required.");
+    err.statusCode = 400;
+    throw err;
   }
-  const raw = response.data?.data || {};
-  console.log(
-    `[BANK] DIAG: ✔ FLW /accounts/resolve OK | bankCode: ${bankCodeStr} | accountNumber: ${maskAccount(acctStr)} | http: ${response.status} | resolvedAccountName: ${raw.account_name || "—"} | raw: ${JSON.stringify(response.data).slice(0, 600)}`
-  );
-  return {
-    data: {
-      account_number: raw.account_number || accountNumber,
-      account_name: raw.account_name || "",
-      bank_code: bankCodeStr,
-    },
+
+  const payload = { account_number: acctStr, account_bank: bankCodeStr };
+  const headers = {
+    Authorization: `Bearer ${String(FLW_SECRET_KEY || "").replace(/^Bearer\s+/i, "")}`,
+    "Content-Type": "application/json",
+    Accept: "application/json",
   };
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= ACCOUNT_RESOLVE_MAX_RETRIES; attempt++) {
+    try {
+      const response = await client.post("/accounts/resolve", payload, {
+        headers,
+        timeout: ACCOUNT_RESOLVE_TIMEOUT_MS,
+      });
+      const body = response.data || {};
+      const raw = body.data || {};
+      if (body.status && body.status !== "success") {
+        const err = new Error(body.message || "Flutterwave account verification failed.");
+        err.statusCode = 400;
+        err.response = { status: 400, data: body };
+        throw err;
+      }
+      const accountName = String(raw.account_name || raw.accountName || "").trim();
+      if (!accountName) {
+        const err = new Error(body.message || "Flutterwave did not return an account name.");
+        err.statusCode = 400;
+        err.response = { status: 400, data: body };
+        throw err;
+      }
+      return {
+        data: {
+          account_number: String(raw.account_number || acctStr),
+          account_name: accountName,
+          bank_code: bankCodeStr,
+        },
+      };
+    } catch (flwErr) {
+      lastErr = flwErr;
+      if (attempt >= ACCOUNT_RESOLVE_MAX_RETRIES || !isTransientAccountResolveError(flwErr)) break;
+      await sleep(Math.min(250 * Math.pow(2, attempt), 2000));
+    }
+  }
+
+  const status = lastErr?.response?.status || lastErr?.statusCode || "network";
+  const msg = lastErr?.response?.data?.message || lastErr?.message || String(lastErr).slice(0, 400);
+  console.error(
+    `[BANK] FLW /accounts/resolve failed | http: ${status} | code: ${lastErr?.code || "—"} | msg: ${String(msg).slice(0, 300)}`
+  );
+  throw lastErr;
 };
 
 module.exports = {

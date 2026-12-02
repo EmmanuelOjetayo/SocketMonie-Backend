@@ -39,7 +39,20 @@ const LoanRepository = {
           "recovery_120_days",
         ],
       },
-    });
+    }).sort({ createdAt: -1 });
+    if (session) query.session(session);
+    return query;
+  },
+
+  // Only active or pending_review applications block a new loan application.
+  // Completed, fully repaid, withdrawn, rejected and overdue/defaulted
+  // historical records must not prevent reapplication (other eligibility
+  // rules still apply).
+  findBlockingLoanForUser: (userId, session = null) => {
+    const query = Loan.findOne({
+      userId,
+      status: { $in: ["active", "pending_review"] },
+    }).sort({ createdAt: -1 });
     if (session) query.session(session);
     return query;
   },
@@ -152,6 +165,12 @@ const LoanRepository = {
 
   deleteGuarantorDocumentsByLoanId: (loanId, session = null) => {
     const query = Guarantor.deleteMany({ loanId });
+    if (session) query.session(session);
+    return query;
+  },
+
+  updateGuarantorDocumentsByLoanId: (loanId, update, filter = {}, session = null) => {
+    const query = Guarantor.updateMany({ loanId, ...filter }, update);
     if (session) query.session(session);
     return query;
   },

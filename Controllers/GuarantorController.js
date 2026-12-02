@@ -47,8 +47,6 @@ exports.getGuarantorByLoan = async (req, res, next) => {
       guarantors: list.map((guarantor) => ({
         id: guarantor._id,
         fullName: guarantor.guarantorName,
-        email: guarantor.guarantorEmail,
-        phone: guarantor.guarantorPhone,
         relationship: guarantor.relationship,
         status: guarantor.status,
         acceptedAt: guarantor.acceptedAt,
@@ -84,7 +82,7 @@ exports.getGuarantorDetails = async (req, res, next) => {
         message: "This guarantor invitation has expired.",
       });
     }
-    const { guarantor, guarantorStats } = details;
+    const { guarantor, guarantorStats, borrowerSummary } = details;
 
     return res.status(200).json({
       success: true,
@@ -94,15 +92,9 @@ exports.getGuarantorDetails = async (req, res, next) => {
         expiresAt: guarantor.tokenExpiresAt,
         guarantor: {
           fullName: guarantor.guarantorName,
-          email: guarantor.guarantorEmail,
-          phone: guarantor.guarantorPhone,
         },
         applicant: {
           fullName: guarantor.applicantId?.fullName,
-          email: guarantor.applicantId?.email,
-          phone: guarantor.applicantId?.phone,
-          referralCode: guarantor.applicantId?.referralCode,
-          avatarUrl: guarantor.applicantId?.avatarUrl,
           memberSince: guarantor.applicantId?.createdAt,
           verified: guarantor.applicantId?.kycStatus === "approved",
         },
@@ -120,6 +112,7 @@ exports.getGuarantorDetails = async (req, res, next) => {
           estimatedDueDate: buildEstimatedDueDate(guarantor.loanId),
         },
         guarantorStats,
+        borrowerSummary,
       },
     });
   } catch (err) {
@@ -133,13 +126,13 @@ exports.getPendingGuarantorRequests = async (req, res, next) => {
     const { pendingRequests, guarantorStats } = await GuarantorService.getPending(userId);
 
     const normalized = pendingRequests.map((item) => ({
-      ...item,
+      id: item._id,
+      status: item.status,
       expiresAt: item.tokenExpiresAt,
+      verificationToken: item.verificationToken,
+      borrowerSummary: item.borrowerSummary || null,
       applicant: {
         fullName: item.applicantId?.fullName,
-        email: item.applicantId?.email,
-        phone: item.applicantId?.phone,
-        referralCode: item.applicantId?.referralCode,
         avatarUrl: item.applicantId?.avatarUrl,
         memberSince: item.applicantId?.createdAt,
         verified: item.applicantId?.kycStatus === "approved",

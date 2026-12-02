@@ -144,6 +144,12 @@ const LoanSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Application withdrawal is a retained historical status, not deletion.
+    withdrawnAt: { type: Date, default: null },
+    withdrawnBy: { type: mongoose.Schema.Types.ObjectId, ref: "Users", default: null },
+    withdrawalReason: { type: String, default: null },
+    applicationProgress: { type: Number, default: 0 },
+
     rejectedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Users",

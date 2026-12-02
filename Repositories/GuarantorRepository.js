@@ -1,4 +1,5 @@
 const Savings = require("../Models/SavingsModel");
+const SavingsTransaction = require("../Models/SavingsTransactionModel");
 const Guarantor = require("../Models/GuarantorModel");
 const Loan = require("../Models/LoanModel");
 const User = require("../Models/UserModel");
@@ -7,7 +8,22 @@ const GuarantorRepository = {
   findUserByReferralCode: (referralCode) =>
     User.findOne({ referralCode }).select("_id fullName email phone referralCode tier avatarUrl"),
 
-  findCompletedSavings: (userId) => Savings.find({ userId, status: "completed" }),
+  findCompletedSavings: async (userId) => {
+    const scope = { userId, status: "completed", type: { $in: ["deposit", "withdrawal"] }, category: { $ne: "minutes_payment" } };
+    const [savings, savingsTransactions] = await Promise.all([
+      Savings.find(scope).lean(),
+      SavingsTransaction.find({ userId, status: "completed", type: { $in: ["deposit", "withdrawal"] } }).lean(),
+    ]);
+    // Savings is authoritative for balances; SavingsTransaction mirrors history.
+    // De-duplicate by reference + type + amount + user to avoid double counting.
+    const seen = new Set();
+    const merged = [];
+    for (const r of [...savings, ...savingsTransactions]) {
+      const key = `${r.reference || r.transactionId || r._id}|${r.type}|${r.amount}`;
+      if (seen.has(key)) continue; seen.add(key); merged.push(r);
+    }
+    return merged;
+  },
 
   findLoan: (loanId, session = null) => {
     const query = Loan.findById(loanId);

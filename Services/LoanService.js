@@ -184,14 +184,11 @@ const applyForLoan = async ({
     throw new AppError("Four different guarantor referral codes are required.", 400);
   }
 
-  const existingLoan = await LoanRepository.findActiveForUser(userId);
+  const existingLoan = await LoanRepository.findBlockingLoanForUser(userId);
   if (existingLoan) {
-    let message = "You already have an active or processing loan.";
-    if (existingLoan.status === "waiting_guarantor") {
-      message = "You have a loan application awaiting guarantor approval.";
-    } else if (existingLoan.status === "pending_review") {
-      message = "You already have a loan awaiting admin approval.";
-    }
+    const message = existingLoan.status === "pending_review"
+      ? "You already have a loan awaiting admin approval."
+      : "You already have an active loan.";
     throw new AppError(message, 400);
   }
 
@@ -272,10 +269,14 @@ const applyForLoan = async ({
       );
     }
 
+    if (!(await checkSavingsConsistency(guarantor._id))) {
+      throw new AppError(`${guarantor.fullName} has not maintained consistent monthly savings.`, 400);
+    }
+
     guarantors.push({
       user: guarantor,
       verificationToken: crypto.randomBytes(32).toString("hex"),
-      expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+      expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000),
     });
   }
 
@@ -285,16 +286,13 @@ const applyForLoan = async ({
     await session.withTransaction(async () => {
       // Concurrency guard: touch the member doc inside the transaction (creates
       // a write conflict that serializes concurrent applications) and re-check
-      // for an active loan inside the transaction before inserting (P0 item 18).
+      // only blocking statuses before inserting.
       await LoanRepository.touchMemberForApplicationLock(userId, session);
-      const existingLoan = await LoanRepository.findActiveForUser(userId, session);
+      const existingLoan = await LoanRepository.findBlockingLoanForUser(userId, session);
       if (existingLoan) {
-        let message = "You already have an active or processing loan.";
-        if (existingLoan.status === "waiting_guarantor") {
-          message = "You have a loan application awaiting guarantor approval.";
-        } else if (existingLoan.status === "pending_review") {
-          message = "You already have a loan awaiting admin approval.";
-        }
+        const message = existingLoan.status === "pending_review"
+          ? "You already have a loan awaiting admin approval."
+          : "You already have an active loan.";
         throw new AppError(message, 400);
       }
 
@@ -390,119 +388,53 @@ const applyForLoan = async ({
  * Replace a rejected guarantor with a new eligible guarantor.
  */
 /**
- * Terminate a loan application the member created before admin approval.
- *
- * Owner-requested behavior: when a member withdraws/cancels a pre-approval
- * loan for personal reasons, the loan record is permanently removed from the
- * database. It must not remain as active, pending, or partially processed.
- *
- * Termination is allowed only before admin approval (waiting_guarantor or
- * pending_review). Disbursed/active/defaulted/completed loans cannot be
- * deleted through this path.
+ * Withdraw a pre-approval loan application.
+ * Historical record retained (`withdrawn`); pending guarantor requests are
+ * invalidated; already-processed/financial loans cannot use this path.
+ * Idempotent: repeated withdrawal does not duplicate notifications/audit.
  */
 const cancelApplication = async ({ userId, loanId, reason }) => {
-  const TERMINABLE_BEFORE_APPROVAL = ["waiting_guarantor", "pending_review"];
+  const WITHDRAWABLE_BEFORE_APPROVAL = ["waiting_guarantor", "pending_review"];
   const session = await startSafeSession();
-  let deletedLoanSnapshot;
+  let withdrawnSnapshot;
   let notifyTargets = [];
+  let alreadyWithdrawn = false;
 
   try {
     await session.withTransaction(async () => {
       const loan = await LoanRepository.findById(loanId, session);
       if (!loan) throw new AppError("Loan not found.", 404);
+      if (loan.userId.toString() !== userId.toString()) throw new AppError("You are not authorized to withdraw this loan application.", 403);
 
-      if (loan.userId.toString() !== userId.toString()) {
-        throw new AppError("You are not authorized to terminate this loan application.", 403);
-      }
+      if (loan.status === "withdrawn") { alreadyWithdrawn = true; withdrawnSnapshot = { _id: loan._id, loanNumber: loan.loanNumber, status: "withdrawn", withdrawnAt: loan.withdrawnAt || null }; return; }
+      if (!WITHDRAWABLE_BEFORE_APPROVAL.includes(loan.status)) throw new AppError("Loan applications can only be withdrawn before admin approval.", 400);
 
-      if (!TERMINABLE_BEFORE_APPROVAL.includes(loan.status)) {
-        throw new AppError(
-          "Loan applications can only be terminated before admin approval.",
-          400
-        );
-      }
-
-      // Defensive guard: pre-approval loans must not have progressed into
-      // disbursement/repayment/recovery. Never silently delete a processed loan.
-      const hasProcessedFinancials =
-        Number(loan.amountPaid || 0) > 0 ||
-        Boolean(loan.disbursedAt) ||
-        Boolean(loan.approvedAt) ||
-        loan.payoutStatus === "completed" ||
-        (Array.isArray(loan.repaymentHistory) && loan.repaymentHistory.length > 0);
-      if (hasProcessedFinancials) {
-        throw new AppError(
-          "This loan has already been processed and cannot be deleted.",
-          400
-        );
-      }
+      const hasProcessedFinancials = Number(loan.amountPaid || 0) > 0 || Boolean(loan.disbursedAt) || Boolean(loan.approvedAt) || loan.payoutStatus === "completed" || (Array.isArray(loan.repaymentHistory) && loan.repaymentHistory.length > 0);
+      if (hasProcessedFinancials) throw new AppError("This loan has already been processed and cannot be withdrawn.", 400);
 
       const guarantorDocs = await LoanRepository.findGuarantorDocumentsByLoanId(loan._id, session);
       const targetIds = new Set();
-      for (const g of loan.guarantors || []) {
-        if (!g?.isReplaced && g?.userId) targetIds.add(g.userId.toString());
-      }
-      for (const g of guarantorDocs || []) {
-        if (!g?.isReplaced && g?.guarantorUserId) targetIds.add(g.guarantorUserId.toString());
-      }
+      for (const g of loan.guarantors || []) if (!g?.isReplaced && g?.userId) targetIds.add(g.userId.toString());
+      for (const g of guarantorDocs || []) if (!g?.isReplaced && g?.guarantorUserId) targetIds.add(g.guarantorUserId.toString());
       notifyTargets = [...targetIds];
 
-      deletedLoanSnapshot = {
-        _id: loan._id,
-        loanNumber: loan.loanNumber,
-        principalAmount: loan.principalAmount,
-        status: loan.status,
-      };
-
-      // Remove associated standalone guarantor requests so no orphaned
-      // pre-approval request remains after the loan record is deleted.
-      await LoanRepository.deleteGuarantorDocumentsByLoanId(loan._id, session);
-      await LoanRepository.deleteLoanById(loan._id, session);
+      const previousStatus = loan.status;
+      const now = new Date();
+      loan.status = "withdrawn"; loan.withdrawnAt = now; loan.withdrawnBy = userId; loan.withdrawalReason = String(reason || "").trim() || "Withdrawn by applicant"; loan.applicationProgress = 0;
+      loan.timeline = [...(loan.timeline || []), { action: "withdrawn", note: loan.withdrawalReason, by: userId, createdAt: now }];
+      for (const g of loan.guarantors || []) if (!g.isReplaced && g.status === "pending") { g.status = "expired"; g.remainingGuaranteedBalance = 0; }
+      await LoanRepository.updateGuarantorDocumentsByLoanId(loan._id, { $set: { status: "expired", remainingGuaranteedBalance: 0 } }, { status: "pending", isReplaced: false }, session);
+      await LoanRepository.saveLoan(loan, session);
+      withdrawnSnapshot = { _id: loan._id, loanNumber: loan.loanNumber, principalAmount: loan.principalAmount, previousStatus, status: "withdrawn", withdrawnAt: now, reason: loan.withdrawalReason };
     });
-  } finally {
-    await session.endSession();
-  }
+  } finally { await session.endSession(); }
 
-  const reasonText = String(reason || "").trim() || "Terminated by applicant before admin approval";
-  const notificationMessage = `${deletedLoanSnapshot.loanNumber} was terminated by the applicant before admin approval. Your guarantee request is closed — no action is needed.`;
+  if (alreadyWithdrawn) return { _id: withdrawnSnapshot._id, loanNumber: withdrawnSnapshot.loanNumber, status: "withdrawn", withdrawnAt: withdrawnSnapshot.withdrawnAt, idempotent: true, message: "Your loan application has been withdrawn successfully. You can start a new application whenever you are ready and eligible." };
 
-  await Promise.all(
-    notifyTargets.map((guarantorId) =>
-      createNotification({
-        userId: guarantorId,
-        type: "loan",
-        title: "Loan Application Terminated",
-        message: notificationMessage,
-        data: {
-          loanId: deletedLoanSnapshot._id,
-          loanNumber: deletedLoanSnapshot.loanNumber,
-          status: "terminated",
-        },
-      })
-    )
-  );
+  await Promise.all(notifyTargets.map((guarantorId) => createNotification({ userId: guarantorId, type: "loan", title: "Loan Application Withdrawn", message: `${withdrawnSnapshot.loanNumber} was withdrawn by the applicant. Your guarantor request is closed and invalidated.`, data: { loanId: withdrawnSnapshot._id, loanNumber: withdrawnSnapshot.loanNumber, status: "withdrawn" } })));
+  await logAudit({ userId, action: "loan_withdraw", targetType: "loan", targetId: withdrawnSnapshot._id, details: { loanNumber: withdrawnSnapshot.loanNumber, principalAmount: withdrawnSnapshot.principalAmount, previousStatus: withdrawnSnapshot.previousStatus, status: "withdrawn", withdrawnAt: withdrawnSnapshot.withdrawnAt, reason: withdrawnSnapshot.reason, deleted: false, guarantorsNotified: notifyTargets.length } });
 
-  await logAudit({
-    userId,
-    action: "loan_withdraw",
-    targetType: "loan",
-    targetId: deletedLoanSnapshot._id,
-    details: {
-      loanNumber: deletedLoanSnapshot.loanNumber,
-      principalAmount: deletedLoanSnapshot.principalAmount,
-      previousStatus: deletedLoanSnapshot.status,
-      reason: reasonText,
-      deleted: true,
-      guarantorsNotified: notifyTargets.length,
-    },
-  });
-
-  return {
-    _id: deletedLoanSnapshot._id,
-    loanNumber: deletedLoanSnapshot.loanNumber,
-    status: "terminated",
-    deleted: true,
-  };
+  return { _id: withdrawnSnapshot._id, loanNumber: withdrawnSnapshot.loanNumber, status: "withdrawn", withdrawnAt: withdrawnSnapshot.withdrawnAt, deleted: false, idempotent: true, message: "Your loan application has been withdrawn successfully. You can start a new application whenever you are ready and eligible." };
 };
 
 const replaceGuarantor = async ({ userId, loanId, oldGuarantorUserId, newGuarantorReferralCode, reason }) => {
@@ -575,7 +507,7 @@ const replaceGuarantor = async ({ userId, loanId, oldGuarantorUserId, newGuarant
   }
 
   const verificationToken = crypto.randomBytes(32).toString("hex");
-  const tokenExpiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
+  const tokenExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
   const now = new Date();
 
   const session = await startSafeSession();
@@ -771,6 +703,12 @@ const finalizeManualLoanDisbursement = async ({ loanId, adminUser }) => {
         g.remainingGuaranteedBalance = loan.remainingBalance || loan.totalRepayable;
       });
       guarantorUserIds = activeGuarantors.map((g) => g.userId);
+      await LoanRepository.updateGuarantorDocumentsByLoanId(
+        loan._id,
+        { $set: { status: "active" } },
+        { isReplaced: false, status: { $in: ["accepted", "active"] } },
+        session
+      );
 
       await LoanRepository.saveLoan(loan, session);
 
@@ -967,6 +905,19 @@ const processLoanRepayment = async ({
             }
           });
         }
+        await LoanRepository.updateGuarantorDocumentsByLoanId(
+          loan._id,
+          {
+            $set: {
+              status: "released",
+              isReleased: true,
+              releasedAt: new Date(),
+              remainingGuaranteedBalance: 0,
+            },
+          },
+          { isReplaced: false },
+          session
+        );
       } else {
         loan.status = "active";
       }

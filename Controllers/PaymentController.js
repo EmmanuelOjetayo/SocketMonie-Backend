@@ -71,11 +71,19 @@ exports.verifyBankAccount = async (req, res, next) => {
       `[BANK] verify-bank request received | bankCode: ${bankCode || "—"} | accountNumber: ${accountNumber ? maskAccount(accountNumber) : "missing"} | rawBody: ${JSON.stringify({ accountNumber: maskAccount(accountNumber), bankCode })}`
     );
     const data = await PaymentService.verifyBankAccount(accountNumber, bankCode);
-    console.log(
-      `[BANK] verify-bank responded success | bankCode: ${bankCode} | accountNumber: ${maskAccount(accountNumber)} | resolvedAccountName: ${data?.accountName || "—"}`
-    );
+    if (data?.verification_status === "manual_required") {
+      return res.status(200).json({
+        status: "success",
+        success: true,
+        verification_status: "manual_required",
+        message: data.message || "We are temporarily unable to verify your bank account. Please enter your account name manually.",
+        data: null,
+      });
+    }
     return res.status(200).json({
+      status: "success",
       success: true,
+      verification_status: "verified",
       data,
     });
   } catch (err) {

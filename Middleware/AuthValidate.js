@@ -5,10 +5,8 @@ const formatValidationError = require("../Utilis/formatValidationError");
    const loginSchema = joi.object({
       email: joi.string().trim().email().lowercase().required(),
       password: joi.string().required(),
-      // Terms & Conditions / Privacy Policy acceptance is required before
-      // accessing the authenticated API surface.
+      // Terms & Conditions acceptance is required; privacy was recorded at registration.
       termsAccepted: joi.boolean().valid(true).required(),
-      privacyAccepted: joi.boolean().valid(true).required(),
     });
     
 const LoginValidate = async(req, res, next)=>{

@@ -184,7 +184,7 @@ const updateBankDetails = async (req,res)=>{
     const response = await UserService.BankDetailService(req.body, req.user._id)
     res.json({
       success:true,
-      message:"Bank account verified and saved",
+      message: response?.bankDetails?.verificationStatus === "verified" ? "Bank account verified and saved" : "Bank account saved with manual verification",
       data: response
     });
 

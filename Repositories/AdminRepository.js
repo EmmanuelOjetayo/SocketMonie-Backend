@@ -76,7 +76,7 @@ const AdminRepository = {
     const [totalMembers, totalSavingsRes, totalLoansDisbursedRes, totalRevenueRes] = await Promise.all([
       User.countDocuments(),
       Savings.aggregate([
-        { $match: { status: "completed", type: { $in: ["deposit", "withdrawal"] } } },
+        { $match: { status: "completed", type: { $in: ["deposit", "withdrawal"] }, category: { $ne: "minutes_payment" } } },
         {
           $group: {
             _id: null,

@@ -5,6 +5,7 @@ const protect = require("../Middleware/AuthMiddleware");
 const requireRole = require("../Middleware/authorize");
 const AdminValidate = require("../Middleware/AdminValidate");
 const scoreController = require("../Controllers/ScoreController");
+const financialController = require("../Controllers/FinancialController");
 
 // Global Admin Protection
 router.use(protect);
@@ -35,6 +36,19 @@ router.post("/withdrawals/:id/reject", AdminValidate.validateReason, adminContro
 router.get("/reports", adminController.getAdminReports);
 router.get("/reports/pdf", adminController.downloadReportPdf);
 router.get("/reports/excel", adminController.downloadReportExcel);
+
+// Financial management + analytics (super_admin only via global protect)
+router.get("/financial/revenue", financialController.getRevenue);
+router.get("/financial/analytics", financialController.getFinancialAnalytics);
+router.get("/financial/capital", financialController.listCapital);
+router.get("/financial/capital/position", financialController.getCapitalPosition);
+router.post("/financial/capital", financialController.createCapital);
+router.patch("/financial/capital/:id", financialController.updateCapital);
+router.get("/financial/expenses", financialController.listExpenses);
+router.post("/financial/expenses", financialController.createExpense);
+router.patch("/financial/expenses/:id", financialController.updateExpense);
+router.post("/financial/expenses/:id/reverse", financialController.reverseExpense);
+router.get("/financial/expense-categories", financialController.listExpenseCategories);
 
 // Settings
 router.get("/settings", adminController.getSystemSettings);

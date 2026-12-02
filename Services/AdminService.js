@@ -1,6 +1,8 @@
 const { startSafeSession } = require("../Utilis/transactionRunner");
 const { AdminRepository } = require("../Repositories/AdminRepository");
 const Loan = require("../Models/LoanModel");
+const LoanTransaction = require("../Models/LoanTransactionModel");
+const LoanRepayment = require("../Models/LoanRepaymentModel");
 const User = require("../Models/UserModel");
 const { createNotification, broadcastNotification } = require("../Utilis/notificationHelper");
 const { updateUserScore } = require("../Utilis/scoreService");
@@ -10,6 +12,7 @@ const { logAudit } = require("../Utilis/auditLogger");
 const AppError = require("../Utilis/AppError");
 const { buildKycStatusUpdate } = require("../Utilis/kycStatus");
 const { LOAN_TIERS } = require("../Config/constants");
+const { RevenueService } = require("./RevenueService");
 
 const defaultSettings = {
   loanTiers: LOAN_TIERS,
@@ -222,7 +225,19 @@ const getLoans = async ({ status, page, limit, search }) => {
 const getLoan = async (loanId) => {
   const loan = await AdminRepository.findLoan(loanId);
   if (!loan) throw new AppError("Loan not found.", 404);
-  return loan;
+  const loanObj = loan.toObject ? loan.toObject({ virtuals: true }) : { ...loan };
+  const [loanTransactions, loanRepayments] = await Promise.all([
+    LoanTransaction.find({ loanId }).sort({ createdAt: -1 }).lean(),
+    LoanRepayment.find({ loanId }).sort({ createdAt: -1 }).lean(),
+  ]);
+  loanObj.paymentHistory = [
+    ...(Array.isArray(loanObj.repaymentHistory) ? loanObj.repaymentHistory : []),
+    ...loanTransactions,
+    ...loanRepayments,
+  ];
+  loanObj.outstandingBalance = loanObj.remainingBalance ?? loanObj.outstandingBalance ?? 0;
+  loanObj.totalLoanAmount = loanObj.totalRepayable ?? loanObj.totalLoanAmount ?? loanObj.principalAmount ?? 0;
+  return loanObj;
 };
 
 const rejectLoan = async (loanId, reason, adminUser = {}, clientIp = "", userAgent = "") => {
@@ -543,9 +558,16 @@ const rejectWithdrawal = async (withdrawalId, reason, adminUser = {}) => {
   return withdrawal;
 };
 
-const getAdminReports = async ({ type = "overview" }) => {
+const getAdminReports = async ({ type = "overview", month, year, startDate, endDate, source, period } = {}) => {
   let reports = [];
   let stats = {};
+
+  const range = (() => {
+    if (startDate || endDate) return { startDate: startDate ? new Date(startDate) : null, endDate: endDate ? new Date(endDate) : null };
+    if (month && year) { const m = Number(month); const y = Number(year); return { startDate: new Date(y, m - 1, 1), endDate: new Date(y, m, 1) }; }
+    if (year) { const y = Number(year); return { startDate: new Date(y, 0, 1), endDate: new Date(y + 1, 0, 1) }; }
+    return { startDate: null, endDate: null };
+  })();
 
   switch (type) {
     case "savings":
@@ -562,19 +584,37 @@ const getAdminReports = async ({ type = "overview" }) => {
       stats.totalAmount = reports.reduce((sum, item) => sum + item.principalAmount, 0);
       break;
 
-    case "revenue":
-      reports = await AdminRepository.findActiveLoanReport();
-      stats.totalAmount = reports.reduce((sum, item) => sum + (item.interestAmount || 0), 0);
+    case "revenue": {
+      const revenue = await RevenueService.getRevenueBreakdown({ ...range, source, period });
+      reports = revenue.transactions;
+      stats = {
+        totalAmount: revenue.totalRevenue,
+        totalRevenue: revenue.totalRevenue,
+        revenue: revenue.totalRevenue,
+        loanInterestRevenue: revenue.loanInterestRevenue,
+        socketMinutesRevenue: revenue.socketMinutesRevenue,
+        revenueBreakdown: revenue,
+      };
       break;
+    }
 
-    default:
+    default: {
       stats = await AdminRepository.getOverviewAggregates();
+      const revenue = await RevenueService.getRevenueBreakdown(range);
+      stats.totalRevenue = revenue.totalRevenue;
+      stats.revenue = revenue.totalRevenue;
+      stats.loanInterestRevenue = revenue.loanInterestRevenue;
+      stats.socketMinutesRevenue = revenue.socketMinutesRevenue;
+      stats.revenueBreakdown = revenue;
+      stats.totalAmount = stats.totalAmount || 0;
+      break;
+    }
   }
 
   return {
     stats,
     reports,
-    totalAmount: stats.totalAmount || 0,
+    totalAmount: stats.totalAmount || stats.totalRevenue || 0,
   };
 };
 

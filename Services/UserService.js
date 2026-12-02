@@ -220,30 +220,30 @@ const SetPinService = async (reqBody, reqUserID) => {
 }
 
 const BankDetailService = async (reqBody, reqUserID) => {
-  const { bankName, bankCode, accountName, accountNumber } = reqBody;
-  console.log(
-    `[BANK] saving bank details | userId: ${reqUserID} | bankName: ${bankName || "—"} | bankCode: ${bankCode || "—"} | accountName: ${accountName || "—"} | accountNumber: ${accountNumber ? `present(len=${String(accountNumber).length})` : "missing"}`
-  );
+  const { bankName, bankCode, accountName, accountNumber, verificationStatus, verificationSource } = reqBody || {};
+  const cleanBankName = String(bankName || "").trim();
+  const cleanBankCode = String(bankCode || "").trim();
+  const cleanAccountNumber = String(accountNumber || "").replace(/\s+/g, "").trim();
+  const cleanAccountName = String(accountName || "").replace(/[\u0000-\u001F\u007F<>]/g, "").replace(/\s+/g, " ").trim();
+  if (!cleanBankName || !cleanBankCode) throw new AppError("Bank name and bank code are required.", 400);
+  if (!/^\d{10}$/.test(cleanAccountNumber)) throw new AppError("Account number must be a valid 10-digit NUBAN number.", 400);
+  if (!cleanAccountName || cleanAccountName.length < 2 || cleanAccountName.length > 100 || !/^[A-Za-z .'-]+$/.test(cleanAccountName)) throw new AppError("Account name is required (2-100 valid characters).", 400);
+
+  const requestedStatus = ["verified", "manual", "unverified"].includes(verificationStatus) ? verificationStatus : null;
+  const isFlutterwaveVerified = requestedStatus === "verified" && verificationSource === "flutterwave";
+  const finalStatus = isFlutterwaveVerified ? "verified" : "manual";
+  const finalSource = isFlutterwaveVerified ? "flutterwave" : "manual";
+
   const updatedUser = await UserRepository.UpdateDetails(reqUserID, {
     bankDetails: {
-      bankName,
-      bankCode,
-      accountName,
-      accountNumber,
-      verified: true,
-      verifiedAt: new Date(),
+      bankName: cleanBankName, bankCode: cleanBankCode, accountName: cleanAccountName, accountNumber: cleanAccountNumber,
+      account_name: cleanAccountName, account_number: cleanAccountNumber, bank_code: cleanBankCode,
+      verified: finalStatus === "verified", verifiedAt: finalStatus === "verified" ? new Date() : null,
+      verificationStatus: finalStatus, verification_status: finalStatus, verificationSource: finalSource, verification_source: finalSource,
     },
   });
-
   if (!updatedUser) throw new AppError("User not found", 404);
-
-  console.log(`[BANK] bank details saved | userId: ${reqUserID} | verified: ${updatedUser?.bankDetails?.verified}`);
-
-return {
-    bankDetails:updatedUser.bankDetails,
-    user: updatedUser
-}
-
+  return { bankDetails: updatedUser.bankDetails, user: updatedUser };
 }
 
 

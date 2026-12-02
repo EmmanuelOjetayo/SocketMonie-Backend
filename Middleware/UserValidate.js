@@ -48,15 +48,17 @@ const VerifyPinValidate = (req, res, next) => {
 }
 
 const bankDetailsSchema = joi.object({
-  bankName: joi.string().required(),
-  bankCode: joi.string().required(),
-  accountName: joi.string().required(),
-  accountNumber: joi.string().pattern(/^\d{10}$/).required(),
+  bankName: joi.string().trim().required(),
+  bankCode: joi.string().trim().required(),
+  accountName: joi.string().trim().min(2).max(100).pattern(/^[A-Za-z .'-]+$/).required(),
+  accountNumber: joi.string().trim().pattern(/^\d{10}$/).required(),
+  verificationStatus: joi.string().valid("verified", "manual", "unverified").optional(),
+  verificationSource: joi.string().valid("flutterwave", "manual").optional(),
 });
 
 
 const BankDetailsValidate = (req, res, next) => {
-    const { error, value } = bankDetailsSchema.validate(req.body);
+    const { error, value } = bankDetailsSchema.validate(req.body, { abortEarly: false, stripUnknown: true });
      if (error) {
       throw new AppError(formatValidationError(error), 400);
     }

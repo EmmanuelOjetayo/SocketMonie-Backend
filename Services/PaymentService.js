@@ -531,22 +531,13 @@ const handleRepaymentWebhook = async (data) => {
     paymentAmount: paidAmount,
     paymentReference: reference,
     paymentMethod: "flutterwave",
-    verifiedData: verifiedPayment,
   });
 
-  await createNotification({
-    userId: repayment.userId,
-    type: "loan",
-    title: "Loan Repayment Successful",
-    message: `Your loan repayment of ₦${paidAmount.toLocaleString()} was successful.`,
-  });
-  await logAudit({
-    userId: repayment.userId,
-    action: "loan_repay",
-    targetType: "loan",
-    targetId: repayment.loanId,
-    details: { amount: paidAmount, reference },
-  });
+  // processLoanRepayment is the canonical settlement path: it updates loan
+  // state/balances, records the loan transaction, emits notifications/audit,
+  // and updates SocketScore. The webhook handler only adds receipt delivery
+  // and an idempotent transaction upsert for safety; it must not duplicate
+  // user notifications or audit events.
 
   // Dedicated loan transaction record (idempotent by reference).
   await recordLoanTransaction({
@@ -1070,6 +1061,28 @@ const handleMinuteWebhook = async (data) => {
     monthsSettled: settledCount,
   });
 
+  // Revenue: SocketMinutes income is the monthly contribution, not gross
+  // member payable incl. processing fee. Idempotent by minutes_fee:reference.
+  const minutesContributionRevenue = Number(
+    pendingPayment.metadata?.contributionAmount ??
+    pendingPayment.metadata?.months?.reduce((s, m) => s + Number(m.amount || 0), 0) ??
+    0
+  );
+  try {
+    await FinancialLedgerService.recordEntry({
+      entryType: "inflow",
+      accountCategory: "member_minutes",
+      activityType: "minutes_fee",
+      amount: minutesContributionRevenue,
+      reference,
+      userId,
+      relatedModel: null,
+      notes: `SocketMinutes contribution revenue (${settledCount} month${settledCount === 1 ? "" : "s"})`,
+    });
+  } catch (ledgerErr) {
+    console.error(`[MINUTES WEBHOOK] revenue ledger failed: ${ledgerErr?.message || ledgerErr}`);
+  }
+
   // SocketScore: minutes payment is verified financial activity — recalc
   // (guarded so a scoring failure can never fail an already-settled webhook).
   try {
@@ -1195,9 +1208,37 @@ const verifyBankAccount = async (accountNumber, bankCode) => {
       isTestMode && isInvalidAccount
         ? `${rawFlwMessage}. Test mode: only test accounts resolve — use a test account number or switch to live Flutterwave keys.`
         : rawFlwMessage;
-    // Any Flutterwave rejection here is an expected business outcome
-    // (invalid bank code, invalid account, etc.) — surface it as a clean
-    // 400 so the frontend can display the reason, never a 500.
+
+    // Temporary Flutterwave 5xx/network/timeout failures are not invalid
+    // accounts. Keep account number/bank selection and request manual account
+    // name entry instead of rejecting or marking verified. Genuine 4xx invalid
+    // account/bank responses continue through normal error handling.
+    const code = String(e?.code || "").toUpperCase();
+    const statusNum = Number(e?.response?.status || e?.statusCode || 0);
+    const isTimeout =
+      code === "ECONNABORTED" || code === "ETIMEDOUT" || code === "ERR_NETWORK" ||
+      code === "EAI_AGAIN" || code === "ECONNRESET" || code === "ENOTFOUND" || code === "EPIPE" ||
+      /timeout|timed out|network|socket hang up|econnreset|eai_again/i.test(String(rawFlwMessage)) ||
+      statusNum >= 500;
+    const isProviderCredentialConfig = statusNum === 401 || statusNum === 403;
+    if (isProviderCredentialConfig) {
+      console.error(`[BANK] Flutterwave provider credential/configuration error (http ${statusNum}); not treating account as invalid.`);
+    }
+    if (isTimeout) {
+      return {
+        status: "success",
+        verification_status: "manual_required",
+        message: "We are temporarily unable to verify your bank account. Please enter your account name manually.",
+        data: null,
+        accountNumber: String(accountNumber ?? "").replace(/\s+/g, "").trim(),
+        bankCode: String(bankCode ?? "").trim(),
+        verificationSource: "manual",
+        verificationStatus: "manual_required",
+      };
+    }
+
+    // Any genuine Flutterwave 4xx rejection here is an expected business
+    // outcome (invalid bank code, invalid account, credentials, etc.).
     throw new AppError(userMessage, e?.response?.status && Number(e.response.status) < 500 ? Number(e.response.status) : 400);
   }
   console.log(

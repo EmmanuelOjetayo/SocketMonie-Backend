@@ -113,11 +113,18 @@ thisMonthMinutesUnpaid: {
     // AFTER
     bankDetails: {
         accountNumber: { type: String, default: null },
+        account_number: { type: String, default: null },
         bankCode: { type: String, default: null },
+        bank_code: { type: String, default: null },
         bankName: { type: String, default: null },
         accountName: { type: String, default: null },
+        account_name: { type: String, default: null },
         verified: { type: Boolean, default: false },
         verifiedAt: { type: Date, default: null },
+        verificationStatus: { type: String, enum: ["verified", "manual", "unverified"], default: "unverified" },
+        verification_status: { type: String, enum: ["verified", "manual", "unverified"], default: "unverified" },
+        verificationSource: { type: String, enum: ["flutterwave", "manual"], default: null },
+        verification_source: { type: String, enum: ["flutterwave", "manual"], default: null },
     },
     nin: { type: String, default: null },
     selfieUrl: { type: String, default: null },

@@ -183,8 +183,8 @@ exports.getTierUpgradeRequests = async (req, res, next) => {
 
 exports.getAdminReports = async (req, res, next) => {
   try {
-    const { type = "overview", month, year } = req.query;
-    const result = await AdminService.getAdminReports({ type, month, year });
+    const { type = "overview", month, year, startDate, endDate, source, period } = req.query;
+    const result = await AdminService.getAdminReports({ type, month, year, startDate, endDate, source, period });
     return res.status(200).json({
       success: true,
       ...result,
@@ -194,18 +194,26 @@ exports.getAdminReports = async (req, res, next) => {
   }
 };
 
-exports.downloadReportPdf = async (req, res) => {
-  return res.status(501).json({
-    success: false,
-    message: "PDF export not implemented yet.",
-  });
+exports.downloadReportPdf = async (req, res, next) => {
+  try {
+    const { FinancialExportService } = require("../Services/FinancialExportService");
+    const data = await FinancialExportService.reportData(req.query);
+    const buffer = await FinancialExportService.toPdfBuffer(data);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="socketmonnie-${req.query.type || "report"}.pdf"`);
+    return res.send(buffer);
+  } catch (err) { next(err); }
 };
 
-exports.downloadReportExcel = async (req, res) => {
-  return res.status(501).json({
-    success: false,
-    message: "Excel export not implemented yet.",
-  });
+exports.downloadReportExcel = async (req, res, next) => {
+  try {
+    const { FinancialExportService } = require("../Services/FinancialExportService");
+    const data = await FinancialExportService.reportData(req.query);
+    const buffer = await FinancialExportService.toExcelBuffer(data);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="socketmonnie-${req.query.type || "report"}.xlsx"`);
+    return res.send(buffer);
+  } catch (err) { next(err); }
 };
 
 // ==================== WITHDRAWALS ====================
