@@ -15,6 +15,7 @@ const AppError = require("../Utilis/AppError");
 const {
   GUARANTOR_MIN_SAVINGS,
   GUARANTOR_MIN_PERCENTAGE,
+  GUARANTOR_MIN_MONTHS,
   LATE_PENALTY_RATE,
   LOAN_TIERS,
   INTEREST_RATES,
@@ -30,23 +31,25 @@ const getNetSavings = async (userId) => {
   }, 0);
 };
 
-const getMonthlyQualificationSummary = async (userId, settings) => {
+const getMonthlyQualificationSummary = async (userId, settings, windowMonths = null) => {
   const records = await LoanRepository.findCompletedSavings(userId);
   const minMonthlyRequired =
     Number(settings?.eligibility?.minMonthlySavings) ||
     Number(process.env.MIN_MONTHLY_SAVINGS) ||
     undefined;
+  const configuredMonths = Number(settings?.eligibility?.minMonths) || ELIGIBILITY.minMonths;
   return computeMonthlyQualification({
     records,
     minimumMonthlyRequired: minMonthlyRequired,
     now: new Date(),
-    windowMonths: Number(settings?.eligibility?.minMonths) || 6,
+    windowMonths: windowMonths ?? configuredMonths,
   });
 };
 
 const checkSavingsConsistency = async (userId) => {
   const settings = await getSystemSettings();
-  const qualification = await getMonthlyQualificationSummary(userId, settings);
+  // Guarantor consistency is a separate, unchanged rule: retain the existing 6-month window.
+  const qualification = await getMonthlyQualificationSummary(userId, settings, GUARANTOR_MIN_MONTHS);
   return qualification.isConsistent;
 };
 
@@ -103,8 +106,9 @@ const getEligibility = async (userId, loanType = "cooperative") => {
     tierName = "2nd_tier_200";
   }
 
+  const minMonths = Number(settings.eligibility?.minMonths) || ELIGIBILITY.minMonths;
   const meetsSavingsThreshold = netSavings >= settings.eligibility.minSavings;
-  const isEligible = isConsistent && meetsSavingsThreshold && monthsCount >= settings.eligibility.minMonths;
+  const isEligible = isConsistent && meetsSavingsThreshold && monthsCount >= minMonths;
 
   return {
     isEligible,
@@ -117,7 +121,7 @@ const getEligibility = async (userId, loanType = "cooperative") => {
     completedRegularLoansCount,
     monthsCount,
     minSavings: settings.eligibility.minSavings,
-    minMonths: settings.eligibility.minMonths,
+    minMonths,
     minMonthlySavings: qualification.minimumMonthlyRequired,
     isEmergency,
     monthlyQualification: {

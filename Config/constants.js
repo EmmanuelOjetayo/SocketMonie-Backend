@@ -6,6 +6,7 @@
 // Guarantor eligibility requirements
 const GUARANTOR_MIN_SAVINGS = 70000;
 const GUARANTOR_MIN_PERCENTAGE = 0.25;
+const GUARANTOR_MIN_MONTHS = 6; // Preserve guarantor consistency requirements independently of member loan eligibility.
 
 // Payment-related constants
 const MONTHLY_MINUTES_AMOUNT = 500;
@@ -47,7 +48,7 @@ const INTEREST_RATES = {
 // Loan eligibility criteria
 const ELIGIBILITY = {
   minSavings: 70000,
-  minMonths: 6,
+  minMonths: 3,
   guarantorMinSavings: 70000,
   guarantorPercentageRequired: 25,
 };
@@ -58,6 +59,7 @@ const GROWTH_RATE_DEFAULT = 12.4;
 module.exports = {
   GUARANTOR_MIN_SAVINGS,
   GUARANTOR_MIN_PERCENTAGE,
+  GUARANTOR_MIN_MONTHS,
   MONTHLY_MINUTES_AMOUNT,
   MEMBERSHIP_FEE_AMOUNT,
   WITHDRAWAL_FEE,

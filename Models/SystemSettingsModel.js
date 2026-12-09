@@ -17,7 +17,7 @@ const SystemSettingsSchema = new mongoose.Schema(
     },
     eligibility: {
       minSavings: { type: Number, default: 70000 },
-      minMonths: { type: Number, default: 6 },
+      minMonths: { type: Number, default: 3 }, // member loan eligibility: 3 months of consistent savings
       guarantorMinSavings: { type: Number, default: 70000 },
       guarantorPercentageRequired: { type: Number, default: 25 }, // > 25%
     },

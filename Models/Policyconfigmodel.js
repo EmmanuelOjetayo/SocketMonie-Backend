@@ -67,7 +67,7 @@ const PolicyConfigSchema = new mongoose.Schema(
     // Loans requesting more than this % of net savings require a guarantor
     guarantorRequiredAbovePercentage: { type: Number, default: 150 },
 
-    savingsConsistencyMonthsRequired: { type: Number, default: 6 },
+    savingsConsistencyMonthsRequired: { type: Number, default: 3 },
     minNetSavingsForLoanEligibility: { type: Number, default: 70000 },
 
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Users", default: null },

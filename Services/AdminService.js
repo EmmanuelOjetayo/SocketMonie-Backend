@@ -17,7 +17,7 @@ const { RevenueService } = require("./RevenueService");
 const defaultSettings = {
   loanTiers: LOAN_TIERS,
   interestRates: { bronze: 10, silver: 8, gold: 6, platinum: 5 },
-  eligibility: { minSavings: 70000, minMonths: 6 },
+  eligibility: { minSavings: 70000, minMonths: 3 },
   withdrawalFee: 100,
   latePenaltyRate: 2,
 };

@@ -2,7 +2,7 @@ const { startSafeSession } = require("../Utilis/transactionRunner");
 const { GuarantorRepository } = require("../Repositories/GuarantorRepository");
 const { createNotification } = require("../Utilis/notificationHelper");
 const { computeMonthlyQualification } = require("../Utilis/savingsQualification");
-const { MIN_MONTHLY_SAVINGS, ELIGIBILITY } = require("../Config/constants");
+const { MIN_MONTHLY_SAVINGS, GUARANTOR_MIN_MONTHS } = require("../Config/constants");
 const AppError = require("../Utilis/AppError");
 const Loan = require("../Models/LoanModel");
 const Guarantor = require("../Models/GuarantorModel");
@@ -23,7 +23,7 @@ const checkSavingsConsistency = async (userId) => {
     records: savings,
     minimumMonthlyRequired: MIN_MONTHLY_SAVINGS,
     now: new Date(),
-    windowMonths: ELIGIBILITY?.minMonths || 6,
+    windowMonths: GUARANTOR_MIN_MONTHS,
   });
   return qualification.isConsistent;
 };
@@ -97,7 +97,7 @@ async function getBorrowerSummary(applicantId, applicantLoan, applicant = {}) {
     records: savings,
     minimumMonthlyRequired: MIN_MONTHLY_SAVINGS,
     now: new Date(),
-    windowMonths: ELIGIBILITY?.minMonths || 6,
+    windowMonths: GUARANTOR_MIN_MONTHS,
   });
   const netSavings = savings.reduce((sum, s) => sum + (s.type === "withdrawal" ? -Number(s.amount || 0) : s.type === "deposit" ? Number(s.amount || 0) : 0), 0);
   const recentSavings = [...savings]

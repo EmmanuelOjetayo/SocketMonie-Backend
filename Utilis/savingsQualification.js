@@ -18,7 +18,9 @@ const monthLabel = (year, monthIndex) =>
 
 /**
  * Build rolling 6-month window ending at current month (inclusive), oldest first.
- * Preserves the existing streak/consistency business definition.
+ * Preserves the existing streak/consistency business definition for callers
+ * requesting six months. Loan eligibility passes its own windowMonths value
+ * (3 months by default) rather than relying on this helper's fixed window.
  */
 const buildRollingSixMonthWindow = (now = new Date()) => {
   const months = [];
