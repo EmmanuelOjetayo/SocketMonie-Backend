@@ -59,6 +59,9 @@ thisMonthMinutesUnpaid: {
     resetPasswordOTPExpiresAt: Date,
     resetPasswordAttempts: { type: Number, default: 0 },
     resetPasswordAttemptExpiresAt: { type: Date, default: null },
+    // Per-account login brute-force controls (complement per-IP rate limiting).
+    loginAttempts: { type: Number, default: 0 },
+    loginLockUntil: { type: Date, default: null },
     status: {
         type: String,
         enum: ["completed", "pending", "failed", "suspended"],

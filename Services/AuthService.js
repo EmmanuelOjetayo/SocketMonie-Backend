@@ -37,6 +37,33 @@ const recordOtpFailure = async (user, attemptsField, lockField) => {
   return attempts;
 };
 
+// Per-account login brute-force hardening. Per-IP rate limiting remains in
+// place; this protects against distributed attempts against one account.
+const AUTH_LOGIN_MAX_ATTEMPTS = Number(process.env.AUTH_LOGIN_MAX_ATTEMPTS) || 5;
+const AUTH_LOGIN_LOCK_MS = Number(process.env.AUTH_LOGIN_LOCK_MS) || 15 * 60 * 1000;
+
+const isLoginLocked = (user) => {
+  if (Number(user.loginAttempts || 0) < AUTH_LOGIN_MAX_ATTEMPTS) return false;
+  const lockedUntil = user.loginLockUntil ? new Date(user.loginLockUntil) : null;
+  return Boolean(lockedUntil && !Number.isNaN(lockedUntil.getTime()) && Date.now() < lockedUntil.getTime());
+};
+
+const recordLoginFailure = async (user) => {
+  const lockExpired = user.loginLockUntil && new Date(user.loginLockUntil).getTime() <= Date.now();
+  const attempts = (lockExpired ? 0 : Number(user.loginAttempts || 0)) + 1;
+  user.loginAttempts = attempts;
+  user.loginLockUntil = attempts >= AUTH_LOGIN_MAX_ATTEMPTS ? new Date(Date.now() + AUTH_LOGIN_LOCK_MS) : null;
+  await user.save();
+  return attempts;
+};
+
+const clearLoginFailures = async (user) => {
+  if (!Number(user.loginAttempts || 0) && !user.loginLockUntil) return;
+  user.loginAttempts = 0;
+  user.loginLockUntil = null;
+  await user.save();
+};
+
 // Helper function to generate unique referral code for new member
 const generateUniqueReferralCode = () => {
   return "SM-" + crypto.randomBytes(3).toString("hex").toUpperCase();
@@ -192,10 +219,22 @@ const LoginService = async({email, password})=>{
   let requiresVerification = false;
     const foundUser = await AuthRepository.findByEntity("email", email);
     if (!foundUser) throw new  AppError("Invalid email or password.", 400);
+
+    if (isLoginLocked(foundUser)) {
+      throw new AppError("Too many invalid login attempts. Please try again later.", 429);
+    }
     
     const isPasswordCorrect = await bcrypt.compare(password, foundUser.password);
-    if (!isPasswordCorrect) throw new  AppError("Invalid email or password.", 400);
-    
+    if (!isPasswordCorrect) {
+      const attempts = await recordLoginFailure(foundUser);
+      if (attempts >= AUTH_LOGIN_MAX_ATTEMPTS) {
+        throw new AppError("Too many invalid login attempts. Please try again later.", 429);
+      }
+      throw new AppError("Invalid email or password.", 400);
+    }
+
+    // Correct credentials clear any partial failure state for this account.
+    await clearLoginFailures(foundUser);
     
     if (!foundUser.isVerified) {
       requiresVerification= true
