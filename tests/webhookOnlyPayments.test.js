@@ -106,7 +106,14 @@ test("callback and verify settlement routes are removed", () => {
   assert.ok(routeSources.includes('router.get("/status/:reference"'));
 });
 
-test("frontend callback navigation never invokes a verify endpoint", () => {
+const frontendCheckoutAvailable = fs.existsSync(
+  path.join(root, "../Frontend/src/utils/paymentResultNav.js")
+);
+
+test(
+  "frontend callback navigation never invokes a verify endpoint",
+  { skip: !frontendCheckoutAvailable && "Frontend checkout is not present in this repo" },
+  () => {
   const nav = read("../Frontend/src/utils/paymentResultNav.js");
   const pages = [
     "../Frontend/src/pages/user/SavingsDeposit.jsx",
@@ -121,7 +128,8 @@ test("frontend callback navigation never invokes a verify endpoint", () => {
   assert.ok(!pages.includes("verifyMinutesContribution("));
   assert.ok(!pages.includes("verifyLoanRepayment("));
   assert.ok(!pages.includes("verify:"));
-});
+  }
+);
 
 test("status endpoint is a read model: no provider calls, reconciliation or writes", () => {
   const statusFn = region(
