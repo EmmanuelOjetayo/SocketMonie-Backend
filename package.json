@@ -7,7 +7,7 @@
     "start": "node Server/app.js",
     "dev": "nodemon Server/app.js",
     "start:local": "node start-local.js",
-    "test": "node --test \"tests/*.test.js\"",
+    "test": "node --test tests/*.test.js",
     "test:integration": "node tests/system.integration.js all",
     "security:secrets": "node Scripts/secretScan.js",
     "migrate:remove-bvn": "node Scripts/migrateRemoveBvnFields.js",
