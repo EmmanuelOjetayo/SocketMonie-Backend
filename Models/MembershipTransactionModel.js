@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
 /**
  * MembershipTransaction — dedicated transaction record for membership fee
@@ -9,7 +10,7 @@ const mongoose = require("mongoose");
  * transaction record. This model gives them a proper, queryable history
  * entry. Written additively at settlement points.
  */
-const MembershipTransactionSchema = new mongoose.Schema(
+const MembershipTransactionSchema = blockDeletion(new mongoose.Schema(
   {
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -42,6 +43,6 @@ const MembershipTransactionSchema = new mongoose.Schema(
     metadata: { type: Object, default: {} },
   },
   { timestamps: true }
-);
+));
 
 module.exports = mongoose.model("MembershipTransaction", MembershipTransactionSchema);

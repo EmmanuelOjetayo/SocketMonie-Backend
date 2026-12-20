@@ -96,13 +96,24 @@ async function resetPassword(email, expectedOtp, hashedPassword) {
             resetPasswordOTP: expectedOtp,
         },
         {
-            password: hashedPassword,
-            resetPasswordOTP: null,
-            resetPasswordOTPExpiresAt: null,
-            resetPasswordAttempts: 0,
-            resetPasswordAttemptExpiresAt: null,
+            $set: {
+                password: hashedPassword,
+                resetPasswordOTP: null,
+                resetPasswordOTPExpiresAt: null,
+                resetPasswordAttempts: 0,
+                resetPasswordAttemptExpiresAt: null,
+            },
+            $inc: { tokenVersion: 1 },
         },
         { new: true, runValidators: true }
+    );
+}
+
+async function bumpTokenVersion(userId) {
+    return await Users.findByIdAndUpdate(
+        userId,
+        { $inc: { tokenVersion: 1 } },
+        { new: true }
     );
 }
 
@@ -112,7 +123,8 @@ const AuthRepository = {
     updateVerifyOTPToMongo,
     updateResendVerificationOtp,
     savedUser,
-    resetPassword
+    resetPassword,
+    bumpTokenVersion
     
 }
 

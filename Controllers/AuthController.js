@@ -1,4 +1,6 @@
+const jwt = require("jsonwebtoken");
 const { AuthService } = require("../Services/AuthService.js");
+const { AuthRepository } = require("../Repositories/AuthRepository.js");
 
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -96,6 +98,22 @@ const ResetPassword = async (req, res, next) => {
 
 const Logout = async (req, res, next) => {
   try {
+    const token =
+      (req.cookies && req.cookies.socketmoni_token) ||
+      (req.headers.authorization && req.headers.authorization.startsWith("Bearer")
+        ? req.headers.authorization.split(" ")[1]
+        : null);
+
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
+        const userId = decoded.id || decoded._id;
+        if (userId) await AuthRepository.bumpTokenVersion(userId);
+      } catch (_) {
+        // Still clear the cookie for expired/invalid tokens.
+      }
+    }
+
     res.clearCookie("socketmoni_token", {
       httpOnly: true,
       sameSite: isProduction ? "none" : "lax",

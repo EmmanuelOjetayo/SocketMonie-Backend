@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
-const LoanRepaymentSchema = new mongoose.Schema(
+const LoanRepaymentSchema = blockDeletion(new mongoose.Schema(
 {
     loanId:{
         type:mongoose.Schema.Types.ObjectId,
@@ -63,7 +64,7 @@ const LoanRepaymentSchema = new mongoose.Schema(
 },
 {
     timestamps:true
-});
+}));
 
 module.exports = mongoose.model(
     "LoanRepayments",

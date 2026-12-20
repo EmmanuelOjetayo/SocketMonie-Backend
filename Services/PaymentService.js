@@ -6,6 +6,7 @@ const { processLoanRepayment } = require("../Services/LoanService");
 const { createNotification } = require("../Utilis/notificationHelper");
 const { updateUserScore } = require("../Utilis/scoreService");
 const { logAudit } = require("../Utilis/auditLogger");
+const { logPaymentVerification } = require("../Utilis/paymentLogger");
 const { FinancialLedgerService } = require("./FinancialLedgerService");
 const { ReferralService } = require("./ReferralService");
 const {
@@ -1107,10 +1108,12 @@ const normalizeWebhookData = (payload = {}) => ({
 const processWebhook = async (rawBody, signature, event) => {
   const secretHash = process.env.FLW_SECRET_HASH || process.env.FLW_WEBHOOK_SECRET || "";
   if (!secretHash) {
+    logPaymentVerification({ outcome: "config_error", reason: "webhook secret hash missing" });
     throw new AppError("Webhook secret hash is not configured.", 500);
   }
   const provided = String(signature || "");
   if (!provided) {
+    logPaymentVerification({ outcome: "missing_signature" });
     throw new AppError("Webhook: missing signature header", 401);
   }
   const expectedBuf = Buffer.from(String(secretHash), "utf8");
@@ -1119,6 +1122,10 @@ const processWebhook = async (rawBody, signature, event) => {
     providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf);
   if (!signatureValid) {
     // Alert on signature mismatches without logging the secret or body contents.
+    logPaymentVerification({
+      outcome: "invalid_signature",
+      reason: `header ${providedBuf.length} bytes did not match configured secret hash`,
+    });
     console.error(
       `Webhook signature mismatch: header "${providedBuf.length} bytes" did not match the configured secret hash.`
     );
@@ -1142,9 +1149,16 @@ const processWebhook = async (rawBody, signature, event) => {
     eventName === "transfer.failed" ||
     eventName === "transfer.reversed";
 
-  if (!isChargeEvent && !isTransferEvent) return { status: "ignored" };
-  if (!txRef) return { status: "ignored" };
+  if (!isChargeEvent && !isTransferEvent) {
+    logPaymentVerification({ outcome: "ignored", event: eventName, reason: "unsupported event" });
+    return { status: "ignored" };
+  }
+  if (!txRef) {
+    logPaymentVerification({ outcome: "ignored", event: eventName, reason: "missing transaction reference" });
+    return { status: "ignored" };
+  }
   const reference = String(txRef);
+  logPaymentVerification({ outcome: "signature_verified", reference, event: eventName });
 
   const normalizedData = normalizeWebhookData({
     ...payload,
@@ -1166,6 +1180,9 @@ const processWebhook = async (rawBody, signature, event) => {
     await handleMembershipFeeWebhook(normalizedData);
   } else if (reference.startsWith("MIN_")) {
     await handleMinuteWebhook(normalizedData);
+  } else {
+    logPaymentVerification({ outcome: "ignored", reference, event: eventName, reason: "unknown reference prefix" });
+    return { status: "ignored" };
   }
 
   return { status: "success" };

@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
 /**
  * MinuteTransaction — dedicated transaction record for SocketMinutes
@@ -9,7 +10,7 @@ const mongoose = require("mongoose");
  * at settlement points; the Minutes collection remains the system of
  * record for monthly obligations.
  */
-const MinuteTransactionSchema = new mongoose.Schema(
+const MinuteTransactionSchema = blockDeletion(new mongoose.Schema(
   {
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -46,6 +47,6 @@ const MinuteTransactionSchema = new mongoose.Schema(
     },
   },
   { timestamps: true }
-);
+));
 
 module.exports = mongoose.model("MinuteTransaction", MinuteTransactionSchema);

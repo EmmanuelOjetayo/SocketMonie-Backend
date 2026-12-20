@@ -62,6 +62,8 @@ thisMonthMinutesUnpaid: {
     // Per-account login brute-force controls (complement per-IP rate limiting).
     loginAttempts: { type: Number, default: 0 },
     loginLockUntil: { type: Date, default: null },
+    // Bumped on password reset/logout to revoke previously issued JWTs.
+    tokenVersion: { type: Number, default: 0 },
     status: {
         type: String,
         enum: ["completed", "pending", "failed", "suspended"],

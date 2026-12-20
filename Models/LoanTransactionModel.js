@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
 /**
  * LoanTransaction — dedicated transaction record for loan activity.
@@ -9,7 +10,7 @@ const mongoose = require("mongoose");
  * queryable transaction history entry. Written additively at settlement
  * points.
  */
-const LoanTransactionSchema = new mongoose.Schema(
+const LoanTransactionSchema = blockDeletion(new mongoose.Schema(
   {
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -48,6 +49,6 @@ const LoanTransactionSchema = new mongoose.Schema(
     metadata: { type: Object, default: {} },
   },
   { timestamps: true }
-);
+));
 
 module.exports = mongoose.model("LoanTransaction", LoanTransactionSchema);

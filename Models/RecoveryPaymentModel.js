@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
-const RecoveryPaymentSchema = new mongoose.Schema({
+const RecoveryPaymentSchema = blockDeletion(new mongoose.Schema({
   obligationId: { type: mongoose.Schema.Types.ObjectId, ref: "RecoveryObligations", required: true, index: true },
   loanId: { type: mongoose.Schema.Types.ObjectId, ref: "Loans", required: true, index: true },
   borrowerId: { type: mongoose.Schema.Types.ObjectId, ref: "Users", required: true },
@@ -10,6 +11,6 @@ const RecoveryPaymentSchema = new mongoose.Schema({
   providerReference: { type: String, default: null, unique: true, partialFilterExpression: { providerReference: { $type: "string" } } },
   status: { type: String, enum: ["pending", "completed", "failed", "reversed"], default: "pending", index: true },
   paidAt: { type: Date, default: null },
-}, { timestamps: true });
+}, { timestamps: true }));
 
 module.exports = mongoose.model("RecoveryPayments", RecoveryPaymentSchema);

@@ -37,6 +37,17 @@ async function routeProtect(req, res, next) {
       return res.status(401).json({ message: "User no longer exists" });
     }
 
+    // Token-version check: password resets and logout bump the user's version
+    // so previously issued JWTs are rejected immediately. Tokens issued before
+    // this control had no version claim; ignore the check for those legacy
+    // tokens only.
+    if (
+      decodeUser.v !== undefined &&
+      Number(decodeUser.v || 0) !== Number(req.user.tokenVersion || 0)
+    ) {
+      return res.status(401).json({ message: "Session has been revoked. Please log in again." });
+    }
+
     // Suspended accounts lose API access immediately — not just at login.
     if (req.user.status === "suspended") {
       return res.status(403).json({

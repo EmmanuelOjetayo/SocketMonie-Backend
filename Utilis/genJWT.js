@@ -1,8 +1,8 @@
 const jwt = require("jsonwebtoken")
 
-const genJWT = (id)=>{
+const genJWT = (id, tokenVersion = 0)=>{
     return jwt.sign(
-        {id},
+        {id, v: Number(tokenVersion || 0)},
         process.env.JWT_SECRET,
         {"expiresIn": "1hr"}
     )

@@ -1,6 +1,9 @@
 const mongoose = require("mongoose");
+const { blockMutation } = require("../Utilis/recordGuards");
 
-const AuditLogSchema = new mongoose.Schema(
+// Audit events are append-only: no admin or application path may edit or
+// delete an entry after it has been recorded.
+const AuditLogSchema = blockMutation(new mongoose.Schema(
   {
     actorId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -43,6 +46,6 @@ const AuditLogSchema = new mongoose.Schema(
     },
   },
   { timestamps: true }
-);
+));
 
 module.exports = mongoose.model("AuditLogs", AuditLogSchema);

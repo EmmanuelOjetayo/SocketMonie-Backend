@@ -250,7 +250,7 @@ const LoginService = async({email, password})=>{
     
     const user = toSafeUserPayload(foundUser);
 
-    const token = genJWT(foundUser._id); 
+    const token = genJWT(foundUser._id, foundUser.tokenVersion);
     return { user, token , requiresVerification}
     
 }
@@ -279,7 +279,7 @@ const VerifyOTPService = async({email, otp})=>{
     }
 
     await AuthRepository.updateVerifyOTPToMongo(email, foundUser.otp);
-    const token =  genJWT(foundUser._id);
+    const token =  genJWT(foundUser._id, foundUser.tokenVersion);
 
     // Re-read to return a safe, up-to-date payload after verification.
     const verifiedUser = await AuthRepository.findByEntity("email", email);

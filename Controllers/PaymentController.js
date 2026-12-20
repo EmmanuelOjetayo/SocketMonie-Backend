@@ -1,4 +1,5 @@
 const { PaymentService } = require("../Services/PaymentService");
+const { logPaymentVerification } = require("../Utilis/paymentLogger");
 
 exports.initiateDeposit = async (req, res, next) => {
   try {
@@ -28,6 +29,10 @@ exports.webhook = async (req, res) => {
     return res.status(200).json(result);
   } catch (err) {
     const statusCode = err.statusCode || 500;
+    logPaymentVerification({
+      outcome: "rejected",
+      reason: err.message ? String(err.message).slice(0, 200) : "webhook processing failed",
+    });
     return res.status(statusCode).json({ status: "error", message: err.message });
   }
 };

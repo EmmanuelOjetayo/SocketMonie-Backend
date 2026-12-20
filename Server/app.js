@@ -51,6 +51,8 @@ const expenseRoutes = require("../Routes/ExpenseRoutes");
 // ==========================================================================
 
 const PORT = process.env.PORT || 5000;
+// Request body ceiling (API-04). Configurable for authorized environments.
+const REQUEST_BODY_LIMIT = process.env.REQUEST_BODY_LIMIT || "1mb";
 
 const app = express();
 
@@ -112,8 +114,27 @@ const corsOptions = {
 // 5. GLOBAL SECURITY & PERFORMANCE MIDDLEWARE
 // ==========================================================================
 
-// Security headers
-app.use(helmet());
+// Security headers. Explicit CSP provides a hardening baseline even though
+// the SPA is served separately; hosting-level CSP must still be configured.
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        baseUri: ["'self'"],
+        fontSrc: ["'self'", "https:", "data:"],
+        frameAncestors: ["'none'"],
+        imgSrc: ["'self'", "data:", "https:"],
+        objectSrc: ["'none'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "https:", "'unsafe-inline'"],
+        connectSrc: ["'self'"],
+        upgradeInsecureRequests: [],
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+  })
+);
 
 // Compress HTTP responses
 app.use(compression());
@@ -132,6 +153,7 @@ app.use(cors(corsOptions));
 // raw body available lets the webhook handler log/debug exact payload bytes.
 app.use(
   express.json({
+    limit: REQUEST_BODY_LIMIT,
     verify: (req, res, buf) => {
       req.rawBody = buf;
     },
@@ -141,6 +163,7 @@ app.use(
 app.use(
   express.urlencoded({
     extended: false,
+    limit: REQUEST_BODY_LIMIT,
   })
 );
 

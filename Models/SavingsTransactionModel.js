@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
 /**
  * SavingsTransaction — dedicated transaction record for savings activity.
@@ -9,7 +10,7 @@ const mongoose = require("mongoose");
  * savings ledger. Written additively at settlement points; existing
  * Savings records remain the system of record for balances.
  */
-const SavingsTransactionSchema = new mongoose.Schema(
+const SavingsTransactionSchema = blockDeletion(new mongoose.Schema(
   {
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -47,6 +48,6 @@ const SavingsTransactionSchema = new mongoose.Schema(
     historyDisplayMigration: { type: String, default: null },
   },
   { timestamps: true }
-);
+));
 
 module.exports = mongoose.model("SavingsTransaction", SavingsTransactionSchema);

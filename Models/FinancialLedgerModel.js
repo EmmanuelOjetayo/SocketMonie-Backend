@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
-const FinancialLedgerSchema = new mongoose.Schema(
+const FinancialLedgerSchema = blockDeletion(new mongoose.Schema(
   {
     entryType: {
       type: String,
@@ -94,6 +95,6 @@ const FinancialLedgerSchema = new mongoose.Schema(
     },
   },
   { timestamps: true }
-);
+));
 
 module.exports = mongoose.model("FinancialLedger", FinancialLedgerSchema);

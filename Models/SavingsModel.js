@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
+const { blockDeletion } = require("../Utilis/recordGuards");
 
-const savingsSchema = new mongoose.Schema(
+const savingsSchema = blockDeletion(new mongoose.Schema(
   {
     userId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -80,7 +81,7 @@ const savingsSchema = new mongoose.Schema(
     historyDisplayMigration: { type: String, default: null },
   },
   { timestamps: true }
-);
+));
 
 const Savings = mongoose.model("Savings", savingsSchema);
 module.exports = Savings;
