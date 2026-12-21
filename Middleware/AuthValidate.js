@@ -124,8 +124,23 @@ const ResetPasswordValidate = async(req, res, next) => {
   next();
 }
 
+const verifyAdminMfaSchema = joi.object({
+  email: joi.string().trim().email().lowercase().required(),
+  otp: joi.string().length(6).required(),
+});
+
+const VerifyAdminMfaValidate = async(req, res, next) => {
+  const { error, value } = verifyAdminMfaSchema.validate(req.body, { abortEarly: false, stripUnknown: true });
+  if (error) {
+    throw new AppError(formatValidationError(error), 400);
+  }
+  req.body = value;
+  next();
+}
+
 const AuthValidator = {
     LoginValidate,
+    VerifyAdminMfaValidate,
     RegisterValidate,
     VerifyOtpValidate,
     ResendOtpValidate,

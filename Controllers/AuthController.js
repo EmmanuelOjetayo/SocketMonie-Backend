@@ -66,6 +66,19 @@ const VerifyOtp = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
+const VerifyAdminMfa = async (req, res, next) => {
+  try {
+    const result = await AuthService.VerifyAdminMfaService(req.body);
+    res.cookie("socketmoni_token", result.token, cookieOptions);
+    const csrfToken = issueCsrfCookie(res);
+    return res.status(200).json({
+      success: true,
+      message: "Privileged sign-in verified.",
+      data: { user: result.user, mfaVerified: true, csrfToken },
+    });
+  } catch (error) { next(error); }
+};
+
 const ForgotPassword = async (req, res, next) => {
   try {
     const result = await AuthService.ForgotPasswordService(req.body);
@@ -146,4 +159,4 @@ const IssueCsrf = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-module.exports = { Login, Register, VerifyOtp, ForgotPassword, ResetPassword, Logout, IssueCsrf, ResendOtp };
+module.exports = { Login, Register, VerifyOtp, VerifyAdminMfa, ForgotPassword, ResetPassword, Logout, IssueCsrf, ResendOtp };

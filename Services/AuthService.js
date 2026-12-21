@@ -7,6 +7,7 @@ const genJWT = require("../Utilis/genJWT")
 const genOTP = require("../Utilis/genOTP")
 const sendEmail = require("../Utilis/sendEmail");
 const verifyOtpTemplate = require("../Utilis/emailTemplates/verifyOtp");
+const adminMfaTemplate = require("../Utilis/emailTemplates/adminMfa");
 const forgotPasswordTemplate = require("../Utilis/emailTemplates/forgotPassword");
 const { MINIMUM_REGISTRATION_AGE, calculateAge, parseDobUtcMidnight } = require("../Utilis/ageValidation");
 
@@ -62,6 +63,61 @@ const clearLoginFailures = async (user) => {
   user.loginAttempts = 0;
   user.loginLockUntil = null;
   await user.save();
+};
+
+// Privileged-account MFA. Every non-member role must complete this step after
+// password authentication before a session token is issued.
+const ADMIN_MFA_TTL_MS = 5 * 60 * 1000;
+const ADMIN_MFA_MAX_ATTEMPTS = Number(process.env.ADMIN_MFA_MAX_ATTEMPTS) || 5;
+const ADMIN_MFA_LOCK_MS = Number(process.env.ADMIN_MFA_LOCK_MS) || 15 * 60 * 1000;
+
+const isPrivilegedRole = (role) => Boolean(role && role !== "member");
+
+const isAdminMfaLocked = (user) => {
+  if (Number(user.adminMfaAttempts || 0) < ADMIN_MFA_MAX_ATTEMPTS) return false;
+  const lockedUntil = user.adminMfaLockedUntil ? new Date(user.adminMfaLockedUntil) : null;
+  return Boolean(lockedUntil && !Number.isNaN(lockedUntil.getTime()) && Date.now() < lockedUntil.getTime());
+};
+
+const recordAdminMfaFailure = async (user) => {
+  const lockExpired = user.adminMfaLockedUntil && new Date(user.adminMfaLockedUntil).getTime() <= Date.now();
+  const attempts = (lockExpired ? 0 : Number(user.adminMfaAttempts || 0)) + 1;
+  user.adminMfaAttempts = attempts;
+  user.adminMfaLockedUntil = attempts >= ADMIN_MFA_MAX_ATTEMPTS ? new Date(Date.now() + ADMIN_MFA_LOCK_MS) : null;
+  await user.save();
+  return attempts;
+};
+
+const clearAdminMfaChallenge = async (user) => {
+  user.adminMfaOTP = null;
+  user.adminMfaOTPExpiresAt = null;
+  user.adminMfaAttempts = 0;
+  user.adminMfaLockedUntil = null;
+  await user.save();
+};
+
+const issueAdminMfaChallenge = async (user) => {
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const hashedOTP = await bcrypt.hash(otp, 12);
+  user.adminMfaOTP = hashedOTP;
+  user.adminMfaOTPExpiresAt = new Date(Date.now() + ADMIN_MFA_TTL_MS);
+  user.adminMfaAttempts = 0;
+  user.adminMfaLockedUntil = null;
+  await user.save();
+
+  const emailResult = await sendEmail({
+    to: user.email,
+    subject: "Your SocketMonnie privileged sign-in code",
+    html: adminMfaTemplate(user.fullName || user.email, otp),
+  });
+  if (!emailResult.success) {
+    console.error(`[auth][admin-mfa] MFA email delivery FAILED for ${maskEmail(user.email)}: ${emailResult.error || "unknown vendor error"}`);
+    await clearAdminMfaChallenge(user);
+    throw new AppError("Unable to send the sign-in verification code. Please try again later.", 500);
+  }
+
+  // Invalidate any pre-MFA session tokens for this privileged account.
+  await AuthRepository.bumpTokenVersion(user._id);
 };
 
 // Helper function to generate unique referral code for new member
@@ -247,6 +303,12 @@ const LoginService = async({email, password})=>{
     if (foundUser.termsAccepted !== true || foundUser.privacyAccepted !== true) {
       throw new AppError("Please accept the Socket Monie Terms and Conditions and Privacy Policy before accessing your account.", 403);
     }
+
+    // Privileged roles must complete MFA before any session token is issued.
+    if (isPrivilegedRole(foundUser.role)) {
+      await issueAdminMfaChallenge(foundUser);
+      return { mfaRequired: true, email: foundUser.email, requiresVerification };
+    }
     
     const user = toSafeUserPayload(foundUser);
 
@@ -396,10 +458,44 @@ const ResetPasswordService = async({ email, otp, newPassword }) => {
   if (!updatedUser) throw new AppError("User not found.", 404);
 }
 
+const VerifyAdminMfaService = async ({ email, otp }) => {
+  const user = await AuthRepository.findByEntity("email", email);
+  if (!user) throw new AppError("Invalid sign-in verification code.", 400);
+  if (!isPrivilegedRole(user.role)) throw new AppError("Multi-factor verification is not required for this account.", 400);
+  if (isAdminMfaLocked(user)) {
+    throw new AppError("Too many invalid verification attempts. Sign in again to request a new code.", 429);
+  }
+  if (!user.adminMfaOTP || !user.adminMfaOTPExpiresAt) {
+    throw new AppError("No sign-in verification code is pending. Please sign in again.", 400);
+  }
+  if (new Date() > new Date(user.adminMfaOTPExpiresAt)) {
+    await clearAdminMfaChallenge(user);
+    throw new AppError("Sign-in verification code has expired. Please sign in again.", 400);
+  }
+
+  const isValid = await bcrypt.compare(otp, user.adminMfaOTP);
+  if (!isValid) {
+    const attempts = await recordAdminMfaFailure(user);
+    if (attempts >= ADMIN_MFA_MAX_ATTEMPTS) {
+      throw new AppError("Too many invalid verification attempts. Sign in again to request a new code.", 429);
+    }
+    throw new AppError("Invalid sign-in verification code.", 400);
+  }
+
+  // MFA consumes the challenge and refreshes the token version so the code
+  // cannot be reused and older sessions remain invalid.
+  await clearAdminMfaChallenge(user);
+  const refreshed = await AuthRepository.findByEntity("email", email);
+  const safeUser = toSafeUserPayload(refreshed || user);
+  const token = genJWT(refreshed?._id || user._id, refreshed?.tokenVersion || user.tokenVersion);
+  return { token, user: safeUser, mfaVerified: true };
+};
+
 const AuthService ={
     RegisterService,
     LoginService,
     VerifyOTPService,
+    VerifyAdminMfaService,
     ResendOTPService,
     ForgotPasswordService,
     ResetPasswordService

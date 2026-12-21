@@ -48,6 +48,12 @@ async function routeProtect(req, res, next) {
       return res.status(401).json({ message: "Session has been revoked. Please log in again." });
     }
 
+    // Privileged sessions created before MFA enforcement have no version
+    // claim; reject them so MFA cannot be bypassed with an old token.
+    if (decodeUser.v === undefined && req.user.role && req.user.role !== "member") {
+      return res.status(401).json({ message: "Privileged sign-in requires verification. Please log in again." });
+    }
+
     // Suspended accounts lose API access immediately — not just at login.
     if (req.user.status === "suspended") {
       return res.status(403).json({
