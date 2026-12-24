@@ -6,6 +6,8 @@ const dotenv = require("dotenv")
 
 dotenv.config({path:require("path").join(__dirname, "../.env")})
 
+const MAX_UPLOAD_FILE_SIZE = 10 * 1024 * 1024;
+
 // Configure Cloudinary with environment variables
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -47,7 +49,7 @@ const kycFileFilter = (req, file, cb) => {
 // Multer upload middleware
 const upload = multer({
   storage: storage,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+  limits: { fileSize: MAX_UPLOAD_FILE_SIZE }, // 10MB limit
   fileFilter: kycFileFilter,
 });
 
@@ -62,8 +64,8 @@ const avatarFileFilter = (req, file, cb) => {
 
 const avatarUpload = multer({
   storage: avatarStorage,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+  limits: { fileSize: MAX_UPLOAD_FILE_SIZE }, // 10MB limit
   fileFilter: avatarFileFilter,
 });
 
-module.exports = { cloudinary, upload, kycFileFilter, avatarUpload, avatarFileFilter };
+module.exports = { cloudinary, upload, kycFileFilter, avatarUpload, avatarFileFilter, MAX_UPLOAD_FILE_SIZE };
